@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Warm Ivory Squircle Background -->
+  <rect x="24" y="24" width="464" height="464" rx="108" fill="#f7f6f1" stroke="#e3e1d5" stroke-width="6"/>
+  <!-- Document Card -->
+  <rect x="148" y="92" width="216" height="296" rx="18" fill="#ffffff" stroke="#e4e2d8" stroke-width="4"/>
+  <!-- Document Text Lines -->
+  <rect x="176" y="130" width="96" height="12" rx="6" fill="#d4d2c7"/>
+  <rect x="176" y="176" width="160" height="12" rx="6" fill="#d4d2c7"/>
+  <rect x="176" y="206" width="160" height="12" rx="6" fill="#d4d2c7"/>
+  <rect x="176" y="236" width="160" height="12" rx="6" fill="#d4d2c7"/>
+  <!-- Liner Cursor-Wing Arrow (Charcoal + Olive) -->
+  <path d="M256 266 L392 330 L342 350 L368 400 L330 374 L306 404 Z" fill="#181917" stroke="#181917" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M256 266 L354 364 L330 374 Z" fill="#6e8b26"/>
+</svg>

@@ -1,0 +1,885 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scholinar — Liner Scholar AI Workspace</title>
+  <link rel="stylesheet" href="/vendor/pdfjs/web/pdf_viewer.css" />
+  <link rel="stylesheet" href="/vendor/katex/katex.min.css" />
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Expandable Liner Left Sidebar (52px collapsed rail <-> 252px expanded sidebar) -->
+    <aside id="linerSidebar" class="liner-sidebar collapsed">
+      <!-- Top Brand & New Thread -->
+      <div class="sidebar-top">
+        <div class="sidebar-brand-row">
+          <button id="btnBrandToggle" class="rail-logo-btn" title="사이드바 열기/닫기">
+            <!-- Exact Liner geometric cursor-wing mark -->
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none">
+              <path d="M19.8 4.2 4.3 10.1c-.6.23-.58 1.1.03 1.29l6.32 1.98 1.98 6.32c.19.61 1.06.63 1.29.03L19.8 4.2Z" fill="#181917"/>
+              <path d="M10.65 13.37 19.8 4.2" stroke="#ffffff" stroke-width="1.4" stroke-linecap="round"/>
+            </svg>
+          </button>
+          <span class="sidebar-brand-name">Scholinar</span>
+          <button id="btnCollapseSidebar" class="sidebar-collapse-btn" title="사이드바 접기">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/>
+              <path d="M7.5 3.5v13"/>
+            </svg>
+          </button>
+        </div>
+
+        <button id="btnNewThread" class="rail-new-btn" title="새 스레드 (Ctrl+N)">
+          <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M10 4.2v11.6M4.2 10h11.6"/>
+          </svg>
+          <span class="new-btn-label">새 스레드</span>
+        </button>
+
+        <!-- Expanded Navigation Links -->
+        <nav class="sidebar-nav-links">
+          <button type="button" id="navThreadsBtn" class="sidebar-nav-item active">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="3" y="3.5" width="14" height="11" rx="2"/>
+              <path d="M6.5 7.5h7M6.5 10.5h4.5M7 14.5l-2.5 2.3v-2.3"/>
+            </svg>
+            <span>학술 스레드</span>
+          </button>
+          <button type="button" id="btnOpenLibraryRail" class="sidebar-nav-item">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 5.2c1.8-.8 4.2-.8 6 0v10.5c-1.8-.8-4.2-.8-6 0V5.2Z"/>
+              <path d="M17.5 5.2c-1.8-.8-4.2-.8-6 0v10.5c1.8-.8 4.2-.8 6 0V5.2Z"/>
+              <path d="M8.5 5.2c1-.4 2-.4 3 0v10.5c-1-.4-2-.4-3 0"/>
+            </svg>
+            <span>도서관 (PDF · 하이라이트)</span>
+          </button>
+          <button type="button" id="navSkillsBtn" class="sidebar-nav-item">
+            <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+              <rect x="3" y="3" width="14" height="14" rx="3"/>
+              <path d="M11.5 6.5 8.5 13.5"/>
+            </svg>
+            <span>리서치 스킬</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- Expanded Thread History List -->
+      <div class="sidebar-threads-section">
+        <div class="sidebar-section-label">최근 스레드</div>
+        <div id="threadListContainer" class="sidebar-thread-list"></div>
+      </div>
+
+      <!-- Bottom Profile & Settings (•••) -->
+      <div class="sidebar-bottom">
+        <button id="btnGlobalTtsStop" class="rail-icon-btn tts-active-btn hidden" title="음성 읽기 중지">
+          <svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor">
+            <rect x="5" y="5" width="10" height="10" rx="2"/>
+          </svg>
+        </button>
+
+        <div class="sidebar-profile-row">
+          <button type="button" id="btnAvatarProfile" class="rail-avatar" title="워크스페이스 환경설정">배</button>
+          <div class="sidebar-profile-meta">
+            <strong id="sidebarProfileName">학술 워크스페이스</strong>
+            <span id="sidebarEngineLabel">Antigravity 연동</span>
+          </div>
+          <button type="button" id="btnOpenSettingsRail" class="rail-dots-btn" title="환경설정 및 AI 인증 (Ctrl+,)">
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="currentColor">
+              <circle cx="4.5" cy="10" r="1.35"/>
+              <circle cx="10" cy="10" r="1.35"/>
+              <circle cx="15.5" cy="10" r="1.35"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <!-- Quick ••• Popover Menu -->
+      <div id="railMorePopover" class="rail-more-popover hidden">
+        <button type="button" class="rail-pop-item" data-rail-act="settings-auth">
+          <span>AI 로그인 · 인증키 설정</span>
+          <kbd>⌃,</kbd>
+        </button>
+        <button type="button" class="rail-pop-item" data-rail-act="settings-pref">
+          <span>인용 양식 · 독해 환경설정</span>
+        </button>
+        <button type="button" class="rail-pop-item" data-rail-act="library">
+          <span>내 논문 도서관 열기</span>
+          <kbd>⌃⇧L</kbd>
+        </button>
+        <div class="rail-pop-divider"></div>
+        <button type="button" class="rail-pop-item" data-rail-act="shortcuts">
+          <span>단축키 안내</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Rounded Workspace Surface -->
+    <div id="workspaceSplit" class="workspace-split">
+      <!-- LEFT PANE: Liner AI Chat & Guided Reading -->
+      <section id="chatPane" class="chat-pane">
+        <!-- Top Header (Clean borderless Liner style) -->
+        <header class="chat-header">
+          <div class="chat-header-left">
+            <button id="btnHeaderHistory" class="subtle-icon-btn" title="사이드바 토글">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M15.5 10H4.5M9 5.5 4.5 10 9 14.5"/>
+              </svg>
+            </button>
+            <span class="header-chat-icon">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H7l-3.5 2.8V5.5a1 1 0 0 1 1-1Z"/>
+                <path d="M6.5 8h7M6.5 11h4.5"/>
+              </svg>
+            </span>
+            <h1 id="threadTitleEl" class="thread-title" title="클릭하여 스레드 제목 변경">논문 속독</h1>
+          </div>
+
+          <div class="chat-header-right">
+            <button id="btnToggleArtifactsCompact" class="header-pill-outline hidden" title="결과물 및 출처 카드 보기">
+              <span>결과물 · 출처</span>
+              <span id="artifactCountBadge" class="mini-count">0</span>
+            </button>
+            <div class="ai-controls-group">
+              <select id="modelSelect" class="liner-model-pill" title="AI 모델(Model) 선택">
+                <option value="gemini-4-neon">Gemini 4 Neon</option>
+              </select>
+              <select id="thinkSelect" class="liner-think-pill" title="추론 강도(Think) 선택">
+                <option value="low">Think · Low</option>
+                <option value="medium">Think · Medium</option>
+                <option value="high">Think · High</option>
+                <option value="xhigh">Think · XHigh</option>
+              </select>
+              <button id="btnOpenSettings" class="liner-olive-topbtn" title="AI 로그인 · 인증키 및 환경설정 (Ctrl+,)">
+                <span id="authStatusDot" class="status-dot"></span>
+                <span id="authBtnLabel">환경설정</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        <!-- Chat Body + Right Sticky Cards (Frame 1) -->
+        <div class="chat-body-layout">
+          <div id="chatScrollArea" class="chat-scroll-area">
+            <div id="messagesContainer" class="messages-container"></div>
+          </div>
+
+          <!-- Right Sticky Cards (결과물 & 출처 — Exact match to Frame 1) -->
+          <aside id="threadSideCards" class="thread-side-cards">
+            <div class="side-card">
+              <div class="side-card-header">
+                <span>결과물</span>
+                <button id="btnQuickNewNote" class="subtle-icon-btn" title="새 노트 작성">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <path d="M9 3.5v11M3.5 9h11"/>
+                  </svg>
+                </button>
+              </div>
+              <div id="artifactsCardList" class="side-card-body empty">
+                <!-- Exact 3 tilted grey monochrome cards illustration from Liner Frame 1 -->
+                <div class="empty-artifacts-illust">
+                  <svg viewBox="0 0 88 34" width="82" height="32" fill="none">
+                    <g transform="rotate(-7 16 18)">
+                      <rect x="3" y="5" width="24" height="24" rx="5" fill="#d8dad7"/>
+                      <circle cx="10" cy="17" r="2" fill="#ffffff"/>
+                      <circle cx="19" cy="12" r="1.8" fill="#ffffff"/>
+                      <circle cx="19" cy="22" r="1.8" fill="#ffffff"/>
+                      <path d="M11.8 16.2 17.3 12.8M11.8 17.8l5.5 3.4" stroke="#ffffff" stroke-width="1.3"/>
+                    </g>
+                    <g>
+                      <rect x="30" y="3" width="26" height="26" rx="5" fill="#cfd2ce" stroke="#ffffff" stroke-width="1.5"/>
+                      <rect x="35" y="9" width="16" height="14" rx="1.5" stroke="#ffffff" stroke-width="1.3"/>
+                      <path d="M35 13.5h16M35 18h16M41 9v14" stroke="#ffffff" stroke-width="1.2"/>
+                    </g>
+                    <g transform="rotate(7 70 18)">
+                      <rect x="58" y="5" width="24" height="24" rx="5" fill="#d8dad7" stroke="#ffffff" stroke-width="1.5"/>
+                      <path d="M65 10h7l4 4v9a1 1 0 0 1-1 1H65a1 1 0 0 1-1-1V11a1 1 0 0 1 1-1Z" fill="#ffffff"/>
+                      <path d="M72 10v4h4" stroke="#d8dad7" stroke-width="1.2"/>
+                    </g>
+                  </svg>
+                </div>
+                <p class="empty-hint">이 스레드에서 만든 모든 결과물을 확인하세요</p>
+              </div>
+            </div>
+
+            <div class="side-card">
+              <div class="side-card-header">
+                <span>출처</span>
+                <button id="btnAddSourceCard" class="subtle-icon-btn" title="논문 PDF 추가">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <path d="M9 3.5v11M3.5 9h11"/>
+                  </svg>
+                </button>
+              </div>
+              <div id="sourcesCardList" class="side-card-body">
+                <p class="empty-hint">업로드한 논문 PDF가 여기에 표시됩니다</p>
+              </div>
+            </div>
+          </aside>
+        </div>
+
+        <!-- Bottom Liner Input Composer -->
+        <div class="composer-outer">
+          <!-- Floating Research Agent & Reading Pills above Composer (Exact match to composer_and_pills.png) -->
+          <div class="quick-action-pills">
+            <button class="quick-pill" data-quick-skill="citation_verify" data-quick-prompt="이 논문의 핵심 주장과 실험 수치가 본문 근거와 정확히 일치하는지 인용 검증해줘">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 1.8 2.8 3.8v3.8c0 3.3 2.2 5.8 5.2 6.7 3-.9 5.2-3.4 5.2-6.7V3.8L8 1.8Z"/>
+                <path d="m5.8 8.1 1.5 1.5 3-3.1"/>
+              </svg>
+              <span>인용 검증</span>
+            </button>
+            <button class="quick-pill" data-quick-skill="add_citation" data-quick-prompt="이 논문의 참고문헌 인용 표기와 본문 내 인용 예시 문장을 생성해줘">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6.5 5.2c-1.8 0-3 1.3-3 3.2v2.4h3V8.2H4.8c.1-1 .8-1.7 1.7-1.7V5.2ZM12.5 5.2c-1.8 0-3 1.3-3 3.2v2.4h3V8.2h-1.7c.1-1 .8-1.7 1.7-1.7V5.2Z"/>
+              </svg>
+              <span>인용 추가</span>
+            </button>
+            <button class="quick-pill" data-quick-skill="peer_review" data-quick-prompt="이 논문을 학회 심사위원 관점에서 강점, 약점, 한계와 보완점으로 원고 리뷰해줘">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11.2 2.3 13.7 4.8 5.6 12.9H3.1v-2.5l8.1-8.1Z"/>
+                <path d="M2.5 14.2h11"/>
+              </svg>
+              <span>원고 리뷰</span>
+            </button>
+            <button class="quick-pill" data-quick-skill="quick_summary" data-quick-prompt="매우 빠르게 읽는 것을 도와줘">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8.8 1.8 3.5 9h4.2l-.5 5.2L12.5 7H8.3l.5-5.2Z"/>
+              </svg>
+              <span>1분 핵심 읽기</span>
+            </button>
+            <button class="quick-pill" data-quick-skill="paragraph_start" data-quick-prompt="한 문단씩 읽혀줘.">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                <path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>
+              </svg>
+              <span>한 문단씩 읽혀줘</span>
+            </button>
+            <button id="btnPrevParagraphPill" class="quick-pill accent-pill hidden" data-quick-skill="paragraph_prev" data-quick-prompt="이전">
+              <span>← 이전 문단</span>
+            </button>
+            <button id="btnNextParagraphPill" class="quick-pill accent-pill hidden" data-quick-skill="paragraph_next" data-quick-prompt="다음">
+              <span>다음 문단 →</span>
+            </button>
+          </div>
+
+          <div id="composerCard" class="composer-card">
+            <!-- Attached Quote / Active Paper Chips inside Composer -->
+            <div id="composerContextBar" class="composer-context-bar hidden"></div>
+
+            <textarea
+              id="chatInput"
+              class="composer-textarea"
+              rows="2"
+              placeholder="작성할 논문의 주제를 설명해 주세요"
+            ></textarea>
+
+            <div class="composer-toolbar">
+              <div class="composer-tools-left">
+                <input type="file" id="pdfFileInput" accept="application/pdf,.pdf" class="hidden" multiple />
+                <button id="btnUploadPdf" class="composer-circle-plus" title="논문 PDF 열기 (Ctrl+O)">
+                  <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <path d="M9 3.5v11M3.5 9h11"/>
+                  </svg>
+                </button>
+
+                <div class="dropdown-anchor">
+                  <button id="btnSkillsMenu" class="composer-tool-pill" type="button" title="/스킬 선택">
+                    <!-- Exact Liner [ / ] slash-in-square icon -->
+                    <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
+                      <rect x="2" y="2" width="12" height="12" rx="2.6"/>
+                      <path d="M9.6 5.1 6.4 10.9"/>
+                    </svg>
+                    <span>스킬</span>
+                  </button>
+                  <div id="skillsDropdown" class="popover-menu hidden">
+                    <div class="popover-section-title">라이너 학술 스킬 (입력창에 / 입력)</div>
+                    <button class="popover-item" data-skill-select="quick_summary" data-prompt="매우 빠르게 읽는 것을 도와줘">
+                      <strong>1분 핵심 읽기 <code>/quick-read</code></strong>
+                      <span>한 줄 요약 + 문제·아이디어·작동 방식·결과·한계·주의할 점</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="paragraph_start" data-prompt="한 문단씩 읽혀줘.">
+                      <strong>한 문단씩 정독 <code>/read-paragraphs</code></strong>
+                      <span>초록부터 본문까지 PDF 영역 하이라이트와 함께 순차 리딩</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="citation_verify" data-prompt="이 논문의 핵심 주장과 실험 수치가 본문 근거와 정확히 일치하는지 인용 검증해줘">
+                      <strong>인용 검증 <code>/citation-verify</code></strong>
+                      <span>핵심 주장과 통계 수치를 실제 원문 페이지와 대조 검증</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="add_citation" data-prompt="이 논문의 참고문헌 인용 표기와 본문 내 인용 예시 문장을 생성해줘">
+                      <strong>인용 추가 <code>/add-citations</code></strong>
+                      <span>APA · IEEE · MLA · BibTeX 참고문헌 및 본문 인용구 자동 생성</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="peer_review" data-prompt="이 논문을 학회 심사위원 관점에서 강점, 약점, 한계와 보완점으로 원고 리뷰해줘">
+                      <strong>원고 리뷰 <code>/peer-review</code></strong>
+                      <span>학회 동료 심사(Peer Review) 기준 독창성·엄밀성·한계 분석</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="qa" data-prompt="논문에 등장하는 핵심 수식과 기호를 LaTeX 수식과 함께 물리적·수학적 의미까지 하나씩 해설해줘">
+                      <strong>수식·알고리즘 해부 <code>/math-explain</code></strong>
+                      <span>LaTeX 수식과 변수의 물리적·제어적 의미를 단계별로 풀이</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Exact Liner 1px dashed pill for 도서관 연결 -->
+                <button id="btnOpenLibrary" class="composer-tool-pill dashed-pill" type="button" title="도서관 연결 및 arXiv/URL 불러오기">
+                  <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M1.8 3.8c1.5-.6 3.3-.6 4.8 0v8.8c-1.5-.6-3.3-.6-4.8 0V3.8Z"/>
+                    <path d="M14.2 3.8c-1.5-.6-3.3-.6-4.8 0v8.8c1.5-.6 3.3-.6 4.8 0V3.8Z"/>
+                    <path d="M6.6 3.8c.9-.3 1.9-.3 2.8 0v8.8c-.9-.3-1.9-.3-2.8 0"/>
+                  </svg>
+                  <span>도서관 연결</span>
+                </button>
+              </div>
+
+              <div class="composer-tools-right">
+                <button id="btnStopStream" class="send-circle-btn stop-mode hidden" title="생성 중지">
+                  <svg viewBox="0 0 14 14" width="10" height="10" fill="currentColor">
+                    <rect x="2" y="2" width="10" height="10" rx="1.5"/>
+                  </svg>
+                </button>
+                <button id="btnSendChat" class="send-circle-btn" title="전송 (Enter)">
+                  <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 14.2V3.8M4.5 8.3 9 3.8l4.5 4.5"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <p class="privacy-caption">
+            <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8 1.8 2.8 3.8v3.8c0 3.3 2.2 5.8 5.2 6.7 3-.9 5.2-3.4 5.2-6.7V3.8L8 1.8Z"/>
+              <path d="m5.8 8.1 1.5 1.5 3-3.1"/>
+            </svg>
+            <span>모든 유저 데이터는 외부 모델 학습에 사용되지 않아요.</span>
+          </p>
+        </div>
+      </section>
+
+      <!-- MIDDLE CONCEPT / KEY-TERM PANEL (Exact match to term_drawer.png / Frame 34) -->
+      <aside id="termDrawer" class="term-drawer hidden">
+        <div class="term-drawer-topbar">
+          <button id="btnTermSpeak" class="subtle-icon-btn" title="음성으로 읽어주기">
+            <svg viewBox="0 0 20 20" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9.5 4.5 5.8 7.5H3.2v5h2.6l3.7 3V4.5Z"/>
+              <path d="M13 7.3a3.8 3.8 0 0 1 0 5.4"/>
+            </svg>
+          </button>
+          <button id="btnCloseTermDrawer" class="icon-close-btn" title="닫기">
+            <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="m4.5 4.5 9 9M13.5 4.5l-9 9"/>
+            </svg>
+          </button>
+        </div>
+        <div class="term-drawer-body">
+          <h3 id="termDrawerTitle" class="term-drawer-title">용어 해설</h3>
+          <div id="termDrawerContent" class="term-drawer-content"></div>
+          <div id="termFollowupsWrap" class="term-followup-section hidden">
+            <div class="followup-heading">이어서 질문하기</div>
+            <div id="termFollowupsList" class="followup-cards compact"></div>
+          </div>
+        </div>
+      </aside>
+
+      <!-- Resizable Split Handle -->
+      <div id="splitResizer" class="split-resizer hidden" title="드래그하여 화면 비율 조절"></div>
+
+      <!-- RIGHT PANE: Liner Lossless PDF Reader + Inline AI Selection Engine -->
+      <section id="pdfPane" class="pdf-pane hidden">
+        <!-- PDF Tab Bar (Exact match to pdf_tab_and_toolbar.png) -->
+        <div class="pdf-tabbar">
+          <div id="pdfTabsList" class="pdf-tabs-list"></div>
+          <button id="btnPdfTabAdd" class="subtle-icon-btn" title="논문 PDF 추가 열기 (+)">
+            <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <path d="M9 3.5v11M3.5 9h11"/>
+            </svg>
+          </button>
+          <div class="pdf-tabbar-spacer"></div>
+          <button id="btnTogglePdfSearch" class="subtle-icon-btn" title="본문 검색 (Ctrl+F)">
+            <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+              <circle cx="8" cy="8" r="5"/>
+              <path d="m14.8 14.8-3.1-3.1"/>
+            </svg>
+          </button>
+          <button id="btnTogglePdfMaximize" class="subtle-icon-btn" title="PDF 화면 넓게 보기">
+            <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M11 3h4v4M15 3l-4.5 4.5M7 15H3v-4M3 15l4.5-4.5"/>
+            </svg>
+          </button>
+          <button id="btnToggleAnnotationsSidebar" class="subtle-icon-btn olive-icon-toggle" title="하이라이트 · 댓글 목록">
+            <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5">
+              <rect x="2.2" y="3" width="13.6" height="12" rx="2"/>
+              <path d="M11.5 3v12"/>
+            </svg>
+          </button>
+        </div>
+
+        <!-- PDF Toolbar (Exact match to pdf_tab_and_toolbar.png: < [1] / 9 > | 🔍- 156% ⌄ 🔍+ ... [📄✦ 요약]) -->
+        <div class="pdf-toolbar">
+          <div class="pdf-toolbar-left-slot">
+            <div id="pdfFindWrap" class="pdf-find-wrap hidden">
+              <input id="pdfFindInput" type="text" class="pdf-find-input" placeholder="논문 내 검색 (Enter)..." />
+              <span id="pdfFindCount" class="pdf-find-count"></span>
+              <button type="button" id="btnPdfFindPrev" class="pdf-find-nav-btn" title="이전 결과 (Shift+Enter)">▲</button>
+              <button type="button" id="btnPdfFindNext" class="pdf-find-nav-btn" title="다음 결과 (Enter)">▼</button>
+              <button type="button" id="btnClosePdfSearch" class="icon-close-btn" style="width:22px;height:22px;">✕</button>
+            </div>
+          </div>
+
+          <div class="pdf-toolbar-center">
+            <button id="btnPrevPage" class="toolbar-icon-btn" title="이전 페이지">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 3.5 5.5 8 10 12.5"/>
+              </svg>
+            </button>
+            <div class="page-counter">
+              <input id="pageNumberInput" type="number" min="1" value="1" class="page-num-input" />
+              <span class="page-slash">/</span>
+              <span id="pageCountEl">1</span>
+            </div>
+            <button id="btnNextPage" class="toolbar-icon-btn" title="다음 페이지">
+              <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 3.5 10.5 8 6 12.5"/>
+              </svg>
+            </button>
+
+            <span class="toolbar-divider"></span>
+
+            <button id="btnZoomOut" class="toolbar-icon-btn" title="축소">
+              <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <circle cx="8" cy="8" r="5.2"/>
+                <path d="m14.8 14.8-2.9-2.9M5.8 8h4.4"/>
+              </svg>
+            </button>
+            <select id="zoomSelect" class="zoom-select" title="확대/축소 비율">
+              <option value="page-width">너비 맞춤</option>
+              <option value="1.0">100%</option>
+              <option value="1.25">125%</option>
+              <option value="1.4">140%</option>
+              <option value="1.56" selected>156%</option>
+              <option value="1.75">175%</option>
+              <option value="2.0">200%</option>
+            </select>
+            <button id="btnZoomIn" class="toolbar-icon-btn" title="확대">
+              <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <circle cx="8" cy="8" r="5.2"/>
+                <path d="m14.8 14.8-2.9-2.9M8 5.8v4.4M5.8 8h4.4"/>
+              </svg>
+            </button>
+          </div>
+
+          <div class="pdf-toolbar-right">
+            <button id="btnReadPageAloud" class="toolbar-icon-btn" title="선택 구절 또는 현재 페이지 읽어주기 (R)">
+              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.5 4.5 5.8 7.5H3.2v5h2.6l3.7 3V4.5Z"/>
+                <path d="M13 7.3a3.8 3.8 0 0 1 0 5.4"/>
+              </svg>
+            </button>
+            <!-- Exact Liner [Document + Green Sparkle] 요약 button -->
+            <button id="btnPdfQuickSummary" class="pdf-summary-btn" title="이 논문 1분 핵심 요약">
+              <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none">
+                <path d="M10.2 2.2H4.8A1.6 1.6 0 0 0 3.2 3.8v10.4a1.6 1.6 0 0 0 1.6 1.6h5.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
+                <path d="M10.2 2.2 13.8 5.8v3.2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M10.2 2.2v3.6h3.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M13.5 10.6l.65 1.75 1.75.65-1.75.65-.65 1.75-.65-1.75-1.75-.65 1.75-.65.65-1.75Z" fill="#5f711f"/>
+              </svg>
+              <span>요약</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- PDF Main Body + Optional Annotations Drawer -->
+        <div class="pdf-body-wrap">
+          <div class="pdf-stage-relative">
+            <!-- Dark circular dismiss button (Frame 36) when inline card/selection is active -->
+            <button id="btnDismissPdfFloat" class="pdf-float-dismiss-circle hidden" title="선택 해설 닫기 (Esc)">
+              <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round">
+                <path d="m4.5 4.5 9 9M13.5 4.5l-9 9"/>
+              </svg>
+            </button>
+
+            <div id="viewerContainer" class="pdf-viewer-container" tabindex="0">
+              <div id="viewer" class="pdfViewer"></div>
+
+              <!-- Floating Selection Context Menu (Exact match to selection_menu.png) -->
+              <div id="pdfSelectionMenu" class="pdf-selection-menu hidden">
+                <button class="sel-menu-item" data-sel-action="add_to_chat">
+                  <span class="sel-icon">
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4.5 4v6.5h9M10.5 7.5l3 3-3 3"/>
+                    </svg>
+                  </span>
+                  <span class="sel-label">채팅에 추가</span>
+                  <kbd class="sel-kbd">⌘L</kbd>
+                </button>
+                <button class="sel-menu-item" data-sel-action="explain">
+                  <span class="sel-icon">
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M6.8 13h4.4M7.5 15.2h3M9 2.5a4.6 4.6 0 0 0-2.7 8.3c.5.4.8 1 .9 1.7h3.6c.1-.7.4-1.3.9-1.7A4.6 4.6 0 0 0 9 2.5Z"/>
+                    </svg>
+                  </span>
+                  <span class="sel-label">설명</span>
+                  <kbd class="sel-kbd">E</kbd>
+                </button>
+                <button class="sel-menu-item" data-sel-action="translate">
+                  <span class="sel-icon">
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M2.5 4.5h6.5M5.7 2.8v1.7M7.6 4.5c-.4 2.3-1.8 4.2-4.2 5.4M4.2 6.4c.9 1.2 2.2 2.3 3.7 3.1"/>
+                      <path d="m10.2 15 2.5-6.5L15.2 15M11 13.1h3.4"/>
+                    </svg>
+                  </span>
+                  <span class="sel-label">번역</span>
+                  <kbd class="sel-kbd">T</kbd>
+                </button>
+                <div class="sel-highlight-group">
+                  <button class="sel-menu-item" data-sel-action="highlight">
+                    <span class="sel-icon">
+                      <svg viewBox="0 0 18 18" width="15" height="15" fill="none">
+                        <path d="m11.4 3.1 2.5 2.5-6.1 6.1H5.3V9.2l6.1-6.1Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+                        <path d="M3.5 14.5h8.5" stroke="#c8e636" stroke-width="2.4" stroke-linecap="round"/>
+                      </svg>
+                    </span>
+                    <span class="sel-label">하이라이트</span>
+                    <kbd class="sel-kbd">H</kbd>
+                  </button>
+                  <div class="sel-color-mini-row">
+                    <button type="button" class="mini-hl-swatch" data-quick-hl="#fff176" style="background:#fff176" title="노랑"></button>
+                    <button type="button" class="mini-hl-swatch" data-quick-hl="#b9f6ca" style="background:#b9f6ca" title="민트"></button>
+                    <button type="button" class="mini-hl-swatch" data-quick-hl="#b3e5fc" style="background:#b3e5fc" title="스카이"></button>
+                    <button type="button" class="mini-hl-swatch" data-quick-hl="#e1bee7" style="background:#e1bee7" title="라벤더"></button>
+                    <button type="button" class="mini-hl-swatch" data-quick-hl="#ffcdd2" style="background:#ffcdd2" title="코랄"></button>
+                  </div>
+                </div>
+                <button class="sel-menu-item" data-sel-action="comment">
+                  <span class="sel-icon">
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3" y="3" width="12" height="11" rx="2"/>
+                      <path d="M6 6.8h6M6 9.8h4"/>
+                    </svg>
+                  </span>
+                  <span class="sel-label">댓글</span>
+                  <kbd class="sel-kbd">C</kbd>
+                </button>
+                <button class="sel-menu-item" data-sel-action="speak">
+                  <span class="sel-icon">
+                    <svg viewBox="0 0 18 18" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8.8 4 5.4 6.8H3v4.4h2.4L8.8 14V4Z"/>
+                      <path d="M11.8 6.6a3.4 3.4 0 0 1 0 4.8"/>
+                    </svg>
+                  </span>
+                  <span class="sel-label">읽어주기</span>
+                  <kbd class="sel-kbd">R</kbd>
+                </button>
+              </div>
+
+              <!-- Inline Floating AI Card on PDF (Exact match to inline_ai_card.png) -->
+              <div id="pdfInlineAiCard" class="pdf-inline-ai-card hidden">
+                <div id="pdfInlineCardHeader" class="inline-card-header">
+                  <span id="inlineCardModeIcon" class="inline-mode-icon">
+                    <svg viewBox="0 0 18 18" width="15.5" height="15.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M6.8 13h4.4M7.5 15.2h3M9 2.5a4.6 4.6 0 0 0-2.7 8.3c.5.4.8 1 .9 1.7h3.6c.1-.7.4-1.3.9-1.7A4.6 4.6 0 0 0 9 2.5Z"/>
+                    </svg>
+                  </span>
+                  <div class="inline-card-spacer"></div>
+                  <button id="btnInlineSpeak" class="inline-hdr-btn" title="음성으로 듣기">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M8.8 4 5.4 6.8H3v4.4h2.4L8.8 14V4Z"/>
+                      <path d="M11.8 6.6a3.4 3.4 0 0 1 0 4.8"/>
+                    </svg>
+                  </button>
+                  <button id="btnInlineSendChat" class="inline-hdr-btn" title="채팅에 추가">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="M4.5 4v6.5h9M10.5 7.5l3 3-3 3"/>
+                    </svg>
+                  </button>
+                  <button id="btnInlinePin" class="inline-hdr-btn" title="페이지에 고정">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+                      <path d="m11.2 2.8 4 4-1.6.6-2.5 2.5.4 2.6-1.2 1.2-2.7-2.7-3.8 3.8M11.2 2.8 9.9 4.1l.7 1.5-2.5 2.5-2.6-.4-1.2 1.2 3.3 3.3"/>
+                    </svg>
+                  </button>
+                  <button id="btnInlineClose" class="inline-hdr-btn" title="닫기 (Esc)">
+                    <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round">
+                      <path d="m4.5 4.5 9 9M13.5 4.5l-9 9"/>
+                    </svg>
+                  </button>
+                </div>
+                <div class="inline-card-body">
+                  <div id="inlineCardLoading" class="inline-loading-dots hidden">
+                    <span></span><span></span><span></span>
+                  </div>
+                  <div id="inlineCardText" class="inline-card-text"></div>
+                  <div id="inlineCardFollowups" class="inline-followups hidden">
+                    <div class="followup-heading">이어서 질문하기</div>
+                    <div id="inlineFollowupsList" class="followup-cards compact"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Annotations (Highlights & Comments) Right Sub-panel -->
+          <aside id="annotationsSidebar" class="annotations-sidebar hidden">
+            <div class="drawer-header">
+              <span>하이라이트 · 댓글</span>
+              <button id="btnCloseAnnotationsSidebar" class="icon-close-btn">✕</button>
+            </div>
+            <div id="annotationsListEl" class="annotations-list"></div>
+          </aside>
+        </div>
+      </section>
+    </div>
+
+    <!-- Floating Source / Citation Hover Preview Tooltip (Exact match to Frame 2) -->
+    <div id="sourceHoverTooltip" class="source-hover-tooltip hidden"></div>
+
+    <!-- Drag & Drop Full-Screen Overlay -->
+    <div id="dropOverlay" class="drop-overlay hidden">
+      <div class="drop-box">
+        <div class="drop-icon-svg">
+          <svg viewBox="0 0 36 36" width="40" height="40" fill="none" stroke="#5f711f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 4H9a3 3 0 0 0-3 3v22a3 3 0 0 0 3 3h18a3 3 0 0 0 3-3V13l-9-9Z"/>
+            <path d="M21 4v9h9M18 25v-8M14.5 20.5 18 17l3.5 3.5"/>
+          </svg>
+        </div>
+        <h3>논문 PDF를 여기에 놓아주세요</h3>
+        <p>수식·합자·폰트 깨짐 없이 즉시 열리고 라이너 독해가 준비됩니다</p>
+      </div>
+    </div>
+
+    <!-- Modal: Library & arXiv/URL Import -->
+    <div id="libraryModal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>논문 도서관 & 원문 연결</h3>
+          <button id="btnCloseLibraryModal" class="icon-close-btn">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="import-bar">
+            <input
+              id="arxivUrlInput"
+              type="text"
+              class="import-input"
+              placeholder="arXiv 번호(예: 2609.30404), DOI 또는 PDF URL 입력..."
+            />
+            <button id="btnConfirmImportUrl" class="primary-olive-btn">불러오기</button>
+            <button id="btnModalUploadTrigger" class="secondary-btn">+ 로컬 PDF 선택</button>
+          </div>
+          <div id="libraryListContainer" class="library-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Comment Input -->
+    <div id="commentModal" class="modal-backdrop hidden">
+      <div class="modal-card small-modal">
+        <div class="modal-header">
+          <h3>선택 구절에 댓글 남기기</h3>
+          <button id="btnCloseCommentModal" class="icon-close-btn">✕</button>
+        </div>
+        <div class="modal-body">
+          <blockquote id="commentQuotePreview" class="quote-preview"></blockquote>
+          <div class="color-picker-row">
+            <button class="color-dot active" data-hl-color="#fff176" style="background:#fff176"></button>
+            <button class="color-dot" data-hl-color="#b9f6ca" style="background:#b9f6ca"></button>
+            <button class="color-dot" data-hl-color="#b3e5fc" style="background:#b3e5fc"></button>
+            <button class="color-dot" data-hl-color="#e1bee7" style="background:#e1bee7"></button>
+            <button class="color-dot" data-hl-color="#ffcdd2" style="background:#ffcdd2"></button>
+          </div>
+          <textarea id="commentNoteInput" class="comment-textarea" rows="3" placeholder="메모나 연구 아이디어를 남겨보세요..."></textarea>
+          <div class="modal-footer-btns">
+            <button id="btnSaveComment" class="primary-olive-btn">저장</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Artifact Viewer (Saved Document or Interactive SVG Mindmap) -->
+    <div id="artifactModal" class="modal-backdrop hidden">
+      <div class="modal-card wide-modal">
+        <div class="modal-header">
+          <h3 id="artifactModalTitle">결과물</h3>
+          <div class="modal-header-actions">
+            <button id="btnCopyArtifact" class="secondary-btn">복사</button>
+            <button id="btnDownloadArtifact" class="secondary-btn">내보내기 (.md / .svg)</button>
+            <button id="btnCloseArtifactModal" class="icon-close-btn">✕</button>
+          </div>
+        </div>
+        <div id="artifactModalBody" class="modal-body artifact-modal-body"></div>
+      </div>
+    </div>
+
+    <!-- Modal: Comprehensive Liner Settings & AI Auth -->
+    <div id="settingsModal" class="modal-backdrop hidden">
+      <div class="modal-card settings-modal-card">
+        <div class="modal-header">
+          <h3>워크스페이스 환경설정</h3>
+          <button id="btnCloseSettingsModal" class="icon-close-btn">✕</button>
+        </div>
+        <div class="modal-body settings-body">
+          <!-- Settings Section Nav -->
+          <div class="settings-section-tabs">
+            <button type="button" class="settings-sec-tab active" data-sec-tab="ai">AI 엔진 · 인증</button>
+            <button type="button" class="settings-sec-tab" data-sec-tab="reading">독해 · 인용 환경설정</button>
+            <button type="button" class="settings-sec-tab" data-sec-tab="shortcuts">단축키 안내</button>
+          </div>
+
+          <!-- Section 1: AI Auth + Model + Think -->
+          <div id="settingsSecAi">
+            <div class="provider-tabs">
+              <button type="button" class="provider-tab active" data-provider-tab="agy">
+                로컬 Antigravity 로그인 (agy)
+              </button>
+              <button type="button" class="provider-tab" data-provider-tab="gemini_api">
+                Gemini API 인증키 직접 입력
+              </button>
+            </div>
+
+            <!-- Panel 1: Local Antigravity CLI Login -->
+            <div id="panelProviderAgy" class="settings-panel">
+              <div id="agyStatusCard" class="auth-status-card">
+                <div class="auth-status-top">
+                  <span id="agyStatusBadge" class="status-badge">확인 중...</span>
+                  <button type="button" id="btnRefreshAgyStatus" class="secondary-btn" style="height:28px;font-size:12px;">상태 새로고침</button>
+                </div>
+                <p id="agyStatusDesc" class="settings-hint"></p>
+                <div id="agyUsageBox" class="agy-usage-grid hidden"></div>
+              </div>
+
+              <div class="auth-btn-row">
+                <button type="button" id="btnAgyBrowserLogin" class="primary-olive-btn">브라우저로 Antigravity 로그인</button>
+                <button type="button" id="btnAgyManualCodeStart" class="secondary-btn">인증 코드 직접 입력</button>
+                <button type="button" id="btnAgyLogout" class="secondary-btn danger-outline">로그아웃</button>
+              </div>
+
+              <!-- Manual OAuth URL & Auth Code Input -->
+              <div id="agyManualCodeBox" class="manual-code-box hidden">
+                <p class="settings-hint" style="margin-bottom:6px;">
+                  1. 아래 로그인 링크를 열어 Google 계정으로 승인한 뒤 표시되는 인증 코드를 복사하세요.
+                </p>
+                <div class="import-bar" style="margin-bottom:8px;">
+                  <input id="agyAuthUrlDisplay" type="text" class="import-input" readonly />
+                  <button type="button" id="btnOpenAgyAuthUrl" class="secondary-btn">브라우저 열기</button>
+                </div>
+                <div class="import-bar" style="margin-bottom:0;">
+                  <input id="agyAuthCodeInput" type="text" class="import-input" placeholder="발급된 인증 코드 붙여넣기..." />
+                  <button type="button" id="btnSubmitAgyCode" class="primary-olive-btn">인증 코드 제출</button>
+                </div>
+              </div>
+
+              <details class="advanced-path-details">
+                <summary>고급 설정: Antigravity CLI (agy) 실행 경로 수동 지정</summary>
+                <div class="settings-field" style="margin-top:8px; margin-bottom:0;">
+                  <label for="agyCustomPathInput">Antigravity CLI (agy) 경로 (비워두면 자동 감지)</label>
+                  <input id="agyCustomPathInput" type="text" class="settings-input" placeholder="예: /home/user/.gemini/bin/agy 또는 C:\Users\...\agy.exe" />
+                </div>
+              </details>
+            </div>
+
+            <!-- Panel 2: Direct Gemini API Key -->
+            <div id="panelProviderApi" class="settings-panel hidden">
+              <p class="settings-hint" style="margin-bottom:10px;">
+                Antigravity CLI가 없는 Windows/Ubuntu PC에서도 <strong>Google AI Studio Gemini API 키</strong>만 입력하면 바로 사용할 수 있습니다. 입력한 키는 로컬 설정 파일에만 저장됩니다.
+              </p>
+              <div class="settings-field">
+                <label for="geminiApiKeyInput">Gemini API 인증키 (GEMINI_API_KEY)</label>
+                <div class="import-bar" style="margin-bottom:6px;">
+                  <input id="geminiApiKeyInput" type="password" class="import-input" placeholder="AIzaSy... 형태의 Gemini API 키 입력" autocomplete="off" />
+                  <button type="button" id="btnToggleApiKeyVis" class="secondary-btn" title="키 표시/숨기기">표시</button>
+                  <button type="button" id="btnTestApiKey" class="secondary-btn">연결 테스트</button>
+                </div>
+                <span id="geminiKeySavedHint" class="settings-hint"></span>
+              </div>
+            </div>
+
+            <div class="settings-divider"></div>
+            <div class="settings-grid-2">
+              <div class="settings-field">
+                <label for="settingsModelSelect">기본 AI 모델 (Model)</label>
+                <select id="settingsModelSelect" class="settings-select"></select>
+              </div>
+              <div class="settings-field">
+                <label for="settingsThinkSelect">추론 강도 (Think)</label>
+                <select id="settingsThinkSelect" class="settings-select"></select>
+              </div>
+            </div>
+          </div>
+
+          <!-- Section 2: Reading, Citation & Profile Preferences -->
+          <div id="settingsSecReading" class="hidden">
+            <div class="settings-grid-2">
+              <div class="settings-field">
+                <label for="prefCitationStyle">기본 참고문헌 인용 양식</label>
+                <select id="prefCitationStyle" class="settings-select">
+                  <option value="APA">APA 7th Edition</option>
+                  <option value="IEEE">IEEE</option>
+                  <option value="MLA">MLA 9th Edition</option>
+                  <option value="Chicago">Chicago</option>
+                  <option value="BibTeX">BibTeX</option>
+                </select>
+              </div>
+              <div class="settings-field">
+                <label for="prefResponseLang">답변 언어 스타일</label>
+                <select id="prefResponseLang" class="settings-select">
+                  <option value="ko_en">한국어 (핵심 영문 용어 병기 · 라이너 기본)</option>
+                  <option value="ko_only">한국어 전용</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-grid-2">
+              <div class="settings-field">
+                <label for="prefReadingDepth">논문 해설 밀도 및 깊이</label>
+                <select id="prefReadingDepth" class="settings-select">
+                  <option value="liner_standard">핵심 직관 중심 (라이너 기본 분량)</option>
+                  <option value="deep_math">수식·증명·제어이론 심층 분석</option>
+                </select>
+              </div>
+              <div class="settings-field">
+                <label for="prefUserInitial">프로필 아바타 이니셜 (1~2자)</label>
+                <input id="prefUserInitial" type="text" maxlength="2" class="settings-input" value="배" />
+              </div>
+            </div>
+
+            <label class="checkbox-pref-row">
+              <input type="checkbox" id="prefFastInline" checked />
+              <div>
+                <strong>인라인 드래그 해설·번역 및 용어 패널 초고속 응답 모드</strong>
+                <span>PDF 드래그 팝업과 용어 클릭 시 자동으로 빠른 추론(Low Think)을 사용해 지연 없이 즉시 스트리밍합니다.</span>
+              </div>
+            </label>
+          </div>
+
+          <!-- Section 3: Keyboard Shortcuts Reference -->
+          <div id="settingsSecShortcuts" class="hidden">
+            <div class="shortcuts-table">
+              <div class="sc-row"><span>논문 PDF 열기</span><kbd>Ctrl + O</kbd></div>
+              <div class="sc-row"><span>arXiv 번호 / URL 불러오기</span><kbd>Ctrl + U</kbd></div>
+              <div class="sc-row"><span>새 학술 스레드</span><kbd>Ctrl + N</kbd></div>
+              <div class="sc-row"><span>1분 핵심 읽기 실행</span><kbd>Ctrl + 1</kbd></div>
+              <div class="sc-row"><span>한 문단씩 읽혀줘 / 다음 문단</span><kbd>Ctrl + 2 / Ctrl + →</kbd></div>
+              <div class="sc-row"><span>입력창에서 라이너 스킬 메뉴 열기</span><kbd>/</kbd></div>
+              <div class="sc-row"><span>PDF 드래그 후 구절 설명</span><kbd>E</kbd></div>
+              <div class="sc-row"><span>PDF 드래그 후 문맥 번역</span><kbd>T</kbd></div>
+              <div class="sc-row"><span>PDF 드래그 후 하이라이트 / 댓글</span><kbd>H / C</kbd></div>
+              <div class="sc-row"><span>PDF 드래그 후 음성 읽어주기</span><kbd>R</kbd></div>
+              <div class="sc-row"><span>PDF 드래그 후 채팅창에 인용 첨부</span><kbd>Ctrl + L</kbd></div>
+            </div>
+          </div>
+
+          <div class="modal-footer-btns" style="margin-top:16px; gap:8px;">
+            <button type="button" id="btnCancelSettings" class="secondary-btn">닫기</button>
+            <button type="button" id="btnSaveSettings" class="primary-olive-btn">저장 및 적용</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Toast Notification -->
+    <div id="toastContainer" class="toast-container"></div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
