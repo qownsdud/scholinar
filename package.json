@@ -2,7 +2,7 @@
   "name": "scholinar",
   "productName": "Scholinar",
   "desktopName": "scholinar.desktop",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "깨짐 없는 학술 논문 PDF 드래그 해설·번역 및 문단별 AI 정독 데스크톱 프로그램 (Antigravity Gemini 연동)",
   "author": "Scholinar <local@scholinar.app>",
   "homepage": "https://github.com/qownsdud/scholinar",

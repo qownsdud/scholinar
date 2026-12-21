@@ -33,15 +33,15 @@ Docker나 웹 브라우저 없이 **Ubuntu**와 **Windows**에 일반 응용프�
 ### Ubuntu / Debian Linux
 ```bash
 # 시스템 정식 설치 (.deb)
-sudo apt install ./scholinar_1.0.0_amd64.deb
+sudo apt install ./scholinar_1.0.1_amd64.deb
 
 # 또는 무설치 실행 (.AppImage)
-chmod +x Scholinar-1.0.0.AppImage
-./Scholinar-1.0.0.AppImage
+chmod +x Scholinar-1.0.1.AppImage
+./Scholinar-1.0.1.AppImage
 
 # 소스에서 바로 실행
 ./run.sh
 ```
 
 ### Windows 10 / 11 (64-bit)
-- **설치 마법사 (`.exe`):** `Scholinar-Setup-1.0.0.exe`를 내려받아 실행하면 바탕화면·시작 메뉴 바로가기와 앱 아이콘이 자동으로 적용됩니다.
+- **설치 마법사 (`.exe`):** `Scholinar-Setup-1.0.1.exe`를 내려받아 실행하면 바탕화면·시작 메뉴 바로가기와 앱 아이콘이 자동으로 적용됩니다.

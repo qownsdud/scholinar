@@ -498,18 +498,19 @@ async function loadThread(threadId) {
 
   if (th.active_paper_id) {
     btnOpenLibrary?.classList.add("has-active-paper");
+    if (chatInput) {
+      chatInput.placeholder = "논문에 대해 질문하거나 작성할 주제를 설명해 주세요";
+    }
   } else {
     btnOpenLibrary?.classList.remove("has-active-paper");
-    chatInput.placeholder = "작성할 논문의 주제를 설명해 주세요";
+    if (chatInput) {
+      chatInput.placeholder = "작성할 논문의 주제를 설명해 주세요";
+    }
   }
 
   renderMessages(th);
   renderSideCards(th);
   renderThreadHistoryList();
-
-  if (th.active_paper_id) {
-    await openPaperInRightPane(th.active_paper_id);
-  }
 }
 
 function renderMessages(thread) {
@@ -922,7 +923,11 @@ async function sendChatMessage({
 
         if (evt.type === "paper_read") {
           assistantShell.setReadPaper(evt.paper);
-          if (evt.paper?.id && pdfReader.activePaperId !== evt.paper.id) {
+          if (
+            evt.paper?.id &&
+            !pdfPane.classList.contains("hidden") &&
+            pdfReader.activePaperId !== evt.paper.id
+          ) {
             await openPaperInRightPane(evt.paper.id);
           }
         } else if (evt.type === "focus_paragraph") {
