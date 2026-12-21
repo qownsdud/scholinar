@@ -508,6 +508,15 @@ html, body {
   border-right: 1px solid var(--border-soft);
 }
 
+.workspace-split.is-resizing .chat-pane {
+  transition: none;
+}
+
+.workspace-split.pdf-open:has(.term-drawer:not(.hidden)) .chat-pane {
+  flex: 0 0 calc(var(--chat-pane-width, 43.5%) - 292px);
+  min-width: 240px;
+}
+
 .workspace-split.pdf-maximized .chat-pane {
   flex: 0 0 330px;
 }
@@ -761,6 +770,39 @@ html, body {
 .source-paper-row:hover,
 .artifact-row:hover {
   background: var(--bg-subtle);
+}
+
+.brief-status-pill {
+  margin-left: auto;
+  flex-shrink: 0;
+  border: 1px solid #d7dcc4;
+  background: #f2f5e6;
+  color: #5f711f;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s;
+}
+
+.brief-status-pill:hover {
+  background: #e6edd0;
+  border-color: #b7c38a;
+}
+
+.brief-status-pill.is-indexing {
+  border-color: #dcdfda;
+  background: #ecefed;
+  color: #6b706a;
+  animation: briefPulse 1.5s ease-in-out infinite;
+}
+
+@keyframes briefPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
 }
 
 .artifact-del-btn {
@@ -1356,6 +1398,10 @@ html, body {
   flex-shrink: 0;
 }
 
+.workspace-split:not(.pdf-open) .composer-outer {
+  width: calc(100% - 280px);
+}
+
 .quick-action-pills {
   max-width: 690px;
   margin: 0 auto 8px;
@@ -1644,12 +1690,6 @@ html, body {
   display: flex;
   flex-direction: column;
   height: 100%;
-  animation: slideTermIn 0.18s var(--ease-liner);
-}
-
-@keyframes slideTermIn {
-  from { opacity: 0; transform: translateX(-8px); }
-  to { opacity: 1; transform: translateX(0); }
 }
 
 .term-drawer-topbar {

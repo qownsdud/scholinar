@@ -44,4 +44,9 @@ contextBridge.exposeInMainWorld("scholinarDesktop", {
     ipcRenderer.on("desktop:external-paper-ingested", handler);
     return () => ipcRenderer.removeListener("desktop:external-paper-ingested", handler);
   },
+  onPaperBriefUpdated: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("desktop:paper-brief-updated", handler);
+    return () => ipcRenderer.removeListener("desktop:paper-brief-updated", handler);
+  },
 });

@@ -19,11 +19,14 @@ import {
 import { extractPdfStructureNode } from "./pdf_extractor.mjs";
 import {
   buildChatQaPrompt,
+  buildHeuristicPaperBrief,
   buildInlineSelectionPrompt,
   buildMindmapPrompt,
+  buildPaperBriefPrompt,
   buildParagraphReadingPrompt,
   buildQuickSummaryPrompt,
   buildSkillPrompt,
+  buildStudyKickoffPrompt,
   buildTermExplanationPrompt,
 } from "./prompts.mjs";
 import { ScholinarStore } from "./store.mjs";
@@ -34,6 +37,10 @@ const APP_ROOT = path.resolve(__dirname, "..");
 
 // Enable Linux speech-dispatcher integration for Chromium Web Speech API
 app.commandLine.appendSwitch("enable-speech-dispatcher");
+
+if (process.platform === "win32") {
+  app.setAppUserModelId("com.scholinar.desktop");
+}
 
 // Register custom app:// scheme prior to app ready
 protocol.registerSchemesAsPrivileged([
@@ -57,6 +64,8 @@ let mainWindow = null;
 let pendingCliPdfPaths = [];
 /** @type {import("node:child_process").ChildProcess | null} */
 let activeTtsProc = null;
+/** @type {Map<string, Promise<void>>} */
+const activeBriefJobs = new Map();
 
 /**
  * @returns {ScholinarStore}
@@ -83,6 +92,15 @@ function resolveSamplePdfPath() {
   const resSample = path.join(process.resourcesPath || "", "sample", "poil_test.pdf");
   if (fs.existsSync(resSample)) return resSample;
   return path.join(APP_ROOT, "data", "sample", "poil_test.pdf");
+}
+
+function resolveWindowIconPath() {
+  const iconFile = process.platform === "win32" ? "icon.ico" : "512x512.png";
+  const resIcon = path.join(process.resourcesPath || "", "icons", iconFile);
+  if (fs.existsSync(resIcon)) return resIcon;
+  const devIcon = path.join(APP_ROOT, "build", "icons", iconFile);
+  if (fs.existsSync(devIcon)) return devIcon;
+  return undefined;
 }
 
 /**
@@ -138,6 +156,147 @@ app.on("open-file", async (event, filePath) => {
     }
   }
 });
+
+const THINK_RANK = { off: 0, low: 1, medium: 2, high: 3, xhigh: 4 };
+
+function maxThinkLevel(a, b) {
+  const ra = THINK_RANK[a] ?? 1;
+  const rb = THINK_RANK[b] ?? 1;
+  return ra >= rb ? a : b;
+}
+
+/**
+ * Task-aware Think level router:
+ * - Instant low-latency for inline explain/translate, terms, mindmaps, paragraph stepping, citations
+ * - Medium for quick summaries / study kickoff / complex QA
+ * - High for peer review, citation verification, and math dissection
+ */
+function resolveEffectiveThinkLevel(taskType, requestedThink, settings = {}, userMsg = "") {
+  const defaultThink =
+    settings.provider === "gemini_api"
+      ? settings.api_think_level || "low"
+      : settings.think_level || "low";
+  const baseThink = requestedThink || defaultThink || "low";
+
+  if (settings.auto_think_routing === false) {
+    if (
+      ["inline_translate", "inline_explain", "term_explain"].includes(taskType) &&
+      settings.fast_inline !== false
+    ) {
+      return "low";
+    }
+    return baseThink;
+  }
+
+  if (
+    [
+      "inline_translate",
+      "inline_explain",
+      "term_explain",
+      "mindmap",
+      "paper_brief",
+      "paragraph_start",
+      "paragraph_next",
+      "paragraph_prev",
+      "paragraph_jump",
+      "add_citation",
+    ].includes(taskType)
+  ) {
+    return "low";
+  }
+
+  if (["quick_summary", "study_kickoff"].includes(taskType)) {
+    return maxThinkLevel(baseThink, "medium");
+  }
+
+  if (["peer_review", "citation_verify", "math_explain"].includes(taskType)) {
+    return maxThinkLevel(baseThink, "high");
+  }
+
+  if (taskType === "qa") {
+    const complexRe =
+      /수식|증명|유도|비교|왜|한계|충돌|차이|ablation|proof|deriv|eq\.|table|fig/i;
+    if (settings.reading_depth === "deep_math" || complexRe.test(String(userMsg || ""))) {
+      return maxThinkLevel(baseThink, "medium");
+    }
+  }
+
+  return baseThink;
+}
+
+/**
+ * Background 1-pass full-paper reading to cache a persistent Paper Map (paper_brief).
+ * Non-blocking: seeds heuristic brief immediately, then upgrades via AI in background.
+ */
+function schedulePaperBriefIndexing(paperId, { force = false } = {}) {
+  if (!paperId || !store) return;
+  const db = getStore();
+  const settings = db.getSettings();
+  if (!force && settings.auto_index_paper === false) return;
+
+  const paper = db.getPaper(paperId, true);
+  if (!paper) return;
+  if (!force && paper.paper_brief_status === "ready") return;
+  if (activeBriefJobs.has(paperId)) return;
+
+  const heuristicBrief = buildHeuristicPaperBrief(paper);
+  db.updatePaperBrief(paperId, {
+    paper_brief: paper.paper_brief || heuristicBrief,
+    paper_brief_status: "indexing",
+  });
+  mainWindow?.webContents.send("desktop:paper-brief-updated", {
+    paper_id: paperId,
+    status: "indexing",
+  });
+
+  const job = (async () => {
+    try {
+      const prompt = buildPaperBriefPrompt(paper);
+      const raw = await collectAiModel(prompt, {
+        settings: db.getSettings(),
+        thinkLevel: "low",
+      });
+      const cleaned = String(raw || "")
+        .split("---FOLLOWUPS---")[0]
+        .trim();
+
+      if (cleaned.length >= 80) {
+        db.updatePaperBrief(paperId, {
+          paper_brief: cleaned,
+          paper_brief_status: "ready",
+        });
+        mainWindow?.webContents.send("desktop:paper-brief-updated", {
+          paper_id: paperId,
+          status: "ready",
+          paper_brief: cleaned,
+        });
+      } else {
+        db.updatePaperBrief(paperId, {
+          paper_brief: paper.paper_brief || heuristicBrief,
+          paper_brief_status: "fallback",
+        });
+        mainWindow?.webContents.send("desktop:paper-brief-updated", {
+          paper_id: paperId,
+          status: "fallback",
+        });
+      }
+    } catch (err) {
+      console.warn("[Scholinar] Background paper brief indexing fallback:", err?.message || err);
+      db.updatePaperBrief(paperId, {
+        paper_brief: paper.paper_brief || heuristicBrief,
+        paper_brief_status: "fallback",
+      });
+      mainWindow?.webContents.send("desktop:paper-brief-updated", {
+        paper_id: paperId,
+        status: "fallback",
+      });
+    } finally {
+      activeBriefJobs.delete(paperId);
+    }
+  })();
+
+  activeBriefJobs.set(paperId, job);
+}
 
 // ---------- PDF Ingestion Helpers ----------
 
@@ -229,6 +388,7 @@ async function ingestPdfBytes(pdfBuffer, originalFilename, threadId = null) {
       });
     }
   }
+  schedulePaperBriefIndexing(paper.id);
   return paper;
 }
 
@@ -338,6 +498,12 @@ function detectReadingIntent(userMsg, requestedSkill, currentPidx) {
   }
   if (/^(?:\/peer-review|\/원고리뷰|원고\s*리뷰|피어\s*리뷰)/.test(msgLow)) {
     return { skill: "peer_review", jumpIdx: null };
+  }
+  if (/^(?:\/math-explain|\/수식해부|수식\s*해부|수식\s*해설)/i.test(msgLow)) {
+    return { skill: "math_explain", jumpIdx: null };
+  }
+  if (/^(?:\/study-kickoff|\/독해브리핑|독해\s*브리핑|학습\s*로드맵|공부\s*브리핑)/i.test(msgLow)) {
+    return { skill: "study_kickoff", jumpIdx: null };
   }
   return { skill: "qa", jumpIdx: null };
 }
@@ -525,6 +691,28 @@ async function handleApiRequest(request, url) {
         db.deleteAnnotation(mAnnOne[1]);
         return jsonResponse({ ok: true });
       }
+    }
+
+    // GET /api/papers/:id/brief
+    const mPaperBrief = pathname.match(/^\/api\/papers\/([^/]+)\/brief$/);
+    if (method === "GET" && mPaperBrief) {
+      const p = db.getPaper(mPaperBrief[1], true);
+      if (!p) return jsonResponse({ detail: "논문을 찾을 수 없습니다." }, 404);
+      const briefText = p.paper_brief || buildHeuristicPaperBrief(p);
+      return jsonResponse({
+        paper_id: p.id,
+        status: p.paper_brief_status || (p.paper_brief ? "ready" : "idle"),
+        paper_brief: briefText,
+      });
+    }
+
+    // POST /api/papers/:id/reindex-brief
+    const mPaperReindex = pathname.match(/^\/api\/papers\/([^/]+)\/reindex-brief$/);
+    if (method === "POST" && mPaperReindex) {
+      const p = db.getPaper(mPaperReindex[1], false);
+      if (!p) return jsonResponse({ detail: "논문을 찾을 수 없습니다." }, 404);
+      schedulePaperBriefIndexing(p.id, { force: true });
+      return jsonResponse({ ok: true, status: "indexing" });
     }
 
     // GET / DELETE /api/papers/:id
@@ -715,6 +903,23 @@ async function handleApiRequest(request, url) {
             controller.enqueue(sseEncode({ type: "paper_read", paper: assistantMeta.read_paper }));
 
             const curSettings = db.getSettings();
+            if (paper.paper_brief_status === "idle") {
+              schedulePaperBriefIndexing(paper.id);
+            }
+            const effectiveThink = resolveEffectiveThinkLevel(
+              intent,
+              req.think_level || req.effort,
+              curSettings,
+              req.message
+            );
+            assistantMeta.effective_think = effectiveThink;
+            assistantMeta.effective_model =
+              req.model_family ||
+              req.model ||
+              (curSettings.provider === "gemini_api"
+                ? curSettings.api_model
+                : curSettings.model_family);
+
             let prompt = "";
             if (
               ["paragraph_start", "paragraph_next", "paragraph_prev", "paragraph_jump"].includes(
@@ -736,6 +941,21 @@ async function handleApiRequest(request, url) {
               assistantMeta.paragraph_page = targetPara.page || 1;
               assistantMeta.paragraph_bboxes = targetPara.bboxes || [];
 
+              let prevContext = "";
+              if (targetIdx > 0) {
+                prevContext = (paragraphs[targetIdx - 1]?.text || "").slice(0, 500);
+                const prevAssistant = [...(th.messages || [])]
+                  .reverse()
+                  .find(
+                    (m) =>
+                      m.role === "assistant" &&
+                      Number(m.meta?.paragraph_index) === targetIdx - 1
+                  );
+                if (prevAssistant?.content) {
+                  prevContext += `\n[직전 해설 요약]: ${prevAssistant.content.slice(0, 350)}`;
+                }
+              }
+
               controller.enqueue(
                 sseEncode({
                   type: "focus_paragraph",
@@ -748,11 +968,16 @@ async function handleApiRequest(request, url) {
                 paper,
                 targetPara,
                 paragraphs.length,
-                curSettings
+                curSettings,
+                prevContext
               );
             } else if (intent === "quick_summary") {
               prompt = buildQuickSummaryPrompt(paper, req.message, curSettings);
-            } else if (["citation_verify", "add_citation", "peer_review"].includes(intent)) {
+            } else if (intent === "study_kickoff") {
+              prompt = buildStudyKickoffPrompt(paper, req.message, curSettings);
+            } else if (
+              ["citation_verify", "add_citation", "peer_review", "math_explain"].includes(intent)
+            ) {
               prompt = buildSkillPrompt(intent, paper, req.message, curSettings);
             } else {
               prompt = buildChatQaPrompt(
@@ -760,7 +985,8 @@ async function handleApiRequest(request, url) {
                 th.messages || [],
                 req.message,
                 req.quoted_selection || "",
-                curSettings
+                curSettings,
+                req.quoted_page || null
               );
             }
 
@@ -769,10 +995,10 @@ async function handleApiRequest(request, url) {
             let thinkingAcc = "";
 
             for await (const ev of streamAiModel(prompt, {
-              settings: db.getSettings(),
+              settings: curSettings,
               provider: req.provider,
               modelFamily: req.model_family || req.model,
-              thinkLevel: req.think_level || req.effort,
+              thinkLevel: effectiveThink,
               signal: request.signal,
             })) {
               if (ev.type === "thinking_delta") {
@@ -833,14 +1059,19 @@ async function handleApiRequest(request, url) {
       const req = await request.json();
       const curSettings = db.getSettings();
       const paper = req.paper_id ? db.getPaper(req.paper_id, true) : null;
+      const mode = req.mode || "explain";
       const prompt = buildInlineSelectionPrompt(
-        req.mode || "explain",
+        mode,
         req.selected_text || "",
         req.page_number || 1,
         paper,
         curSettings
       );
-      const fastThink = curSettings.fast_inline !== false ? "low" : req.think_level || req.effort;
+      const fastThink = resolveEffectiveThinkLevel(
+        mode === "translate" ? "inline_translate" : "inline_explain",
+        req.think_level || req.effort,
+        curSettings
+      );
       const stream = new ReadableStream({
         async start(controller) {
           for await (const ev of streamAiModel(prompt, {
@@ -866,7 +1097,11 @@ async function handleApiRequest(request, url) {
       const curSettings = db.getSettings();
       const paper = req.paper_id ? db.getPaper(req.paper_id, true) : null;
       const prompt = buildTermExplanationPrompt(req.term || "", paper);
-      const fastThink = curSettings.fast_inline !== false ? "low" : req.think_level || req.effort;
+      const fastThink = resolveEffectiveThinkLevel(
+        "term_explain",
+        req.think_level || req.effort,
+        curSettings
+      );
       const stream = new ReadableStream({
         async start(controller) {
           for await (const ev of streamAiModel(prompt, {
@@ -1163,7 +1398,6 @@ function buildDesktopMenu() {
 // ---------- Window Creation & Startup ----------
 
 async function createMainWindow() {
-  const iconCandidate = path.join(APP_ROOT, "build", "icons", "512x512.png");
   const win = new BrowserWindow({
     width: 1460,
     height: 920,
@@ -1171,7 +1405,7 @@ async function createMainWindow() {
     minHeight: 620,
     title: "Scholinar — AI 논문 독해 프로그램",
     backgroundColor: "#ffffff",
-    icon: fs.existsSync(iconCandidate) ? iconCandidate : undefined,
+    icon: resolveWindowIconPath(),
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, "preload.cjs"),

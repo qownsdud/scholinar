@@ -28,15 +28,20 @@ Docker나 웹 브라우저 없이 **Ubuntu**와 **Windows**에 일반 응용프�
 
 ## 설치 및 실행 (Docker 불필요)
 
+최신 설치 파일은 [GitHub Releases](https://github.com/qownsdud/scholinar/releases/latest)에서 바로 내려받을 수 있습니다.
+
 ### Ubuntu / Debian Linux
 ```bash
-# 바로 시험 실행
-./run.sh
-
 # 시스템 정식 설치 (.deb)
-sudo apt install ./dist/scholinar_1.0.0_amd64.deb
+sudo apt install ./scholinar_1.0.0_amd64.deb
+
+# 또는 무설치 실행 (.AppImage)
+chmod +x Scholinar-1.0.0.AppImage
+./Scholinar-1.0.0.AppImage
+
+# 소스에서 바로 실행
+./run.sh
 ```
 
 ### Windows 10 / 11 (64-bit)
-- **포터블 패키지:** `dist/Scholinar-1.0.0-win.zip` 압축 해제 후 `Scholinar.exe` 실행
-- **`.exe` 설치 마법사 자동 빌드:** GitHub에 푸시 후 `v1.0.0` 태그를 올리면 `.github/workflows/release.yml`이 실제 Windows·Ubuntu 러너에서 `Scholinar-Setup-1.0.0.exe`와 `scholinar_1.0.0_amd64.deb`를 자동 빌드해 Releases에 첨부합니다.
+- **설치 마법사 (`.exe`):** `Scholinar-Setup-1.0.0.exe`를 내려받아 실행하면 바탕화면·시작 메뉴 바로가기와 앱 아이콘이 자동으로 적용됩니다.

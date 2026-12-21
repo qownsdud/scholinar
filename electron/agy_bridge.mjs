@@ -88,6 +88,7 @@ export function findAgyBinary(customPath = "") {
     customPath && customPath.trim(),
     process.env.AGY_BIN,
     path.join(home, ".gemini", "bin", exe),
+    path.join(home, ".local", "bin", exe),
     ...(isWin
       ? [
           path.join(process.env.LOCALAPPDATA || "", "Programs", "antigravity", exe),
@@ -114,9 +115,10 @@ export function findAgyBinary(customPath = "") {
 
 function buildAgyEnv() {
   const binDir = path.join(os.homedir(), ".gemini", "bin");
+  const localBinDir = path.join(os.homedir(), ".local", "bin");
   return {
     ...process.env,
-    PATH: `${binDir}${path.delimiter}${process.env.PATH || ""}`,
+    PATH: `${binDir}${path.delimiter}${localBinDir}${path.delimiter}${process.env.PATH || ""}`,
   };
 }
 
@@ -431,6 +433,8 @@ export async function getFullEngineStatus(settings = {}, { includeUsage = false 
       response_lang: settings.response_lang || "ko_en",
       reading_depth: settings.reading_depth || "liner_standard",
       fast_inline: settings.fast_inline !== false,
+      auto_think_routing: settings.auto_think_routing !== false,
+      auto_index_paper: settings.auto_index_paper !== false,
       user_initial: settings.user_initial || "배",
     },
     agy_models: AGY_MODEL_FAMILIES,
@@ -543,7 +547,7 @@ export async function* streamAiModel(
     chosenThink
   );
   const startedAt = Date.now();
-  yield { type: "reasoning_start", model: resolvedModelId };
+  yield { type: "reasoning_start", model: resolvedModelId, think_level: chosenThink };
 
   const args = [
     "--output-format",
@@ -703,7 +707,7 @@ async function* streamGeminiRestApi(prompt, apiKey, modelId, thinkLevel, signal)
   )}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
 
   const started = Date.now();
-  yield { type: "reasoning_start", model: modelId };
+  yield { type: "reasoning_start", model: modelId, think_level: thinkLevel };
 
   const budget = API_THINK_BUDGETS[thinkLevel] ?? 8192;
   const bodyObj = {

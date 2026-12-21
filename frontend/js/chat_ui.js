@@ -372,6 +372,11 @@ export function createAssistantMessageShell({
   // Live reasoning timer while waiting for first token
   const thinkStartMs = performance.now();
   let reasoningDoneFlag = false;
+  let reasoningMeta = { model: "", think_level: "" };
+  const formatThinkTier = (lv) => {
+    const map = { off: "Off", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh" };
+    return map[String(lv || "").toLowerCase()] || "";
+  };
   const thinkTimer = setInterval(() => {
     if (reasoningDoneFlag) {
       clearInterval(thinkTimer);
@@ -379,7 +384,10 @@ export function createAssistantMessageShell({
     }
     const sec = ((performance.now() - thinkStartMs) / 1000).toFixed(1);
     const span = reasoningBadge.querySelector(".reasoning-text");
-    if (span) span.textContent = `추론 중 · ${sec}초`;
+    const tier = formatThinkTier(reasoningMeta.think_level);
+    if (span) {
+      span.textContent = tier ? `추론 중 · ${tier} · ${sec}초` : `추론 중 · ${sec}초`;
+    }
   }, 200);
 
   // 3. Main Markdown + KaTeX Prose container
@@ -449,6 +457,19 @@ export function createAssistantMessageShell({
     setReadPaper(initialPaper);
   }
 
+  function setReasoningMeta({ model = "", think_level = "" } = {}) {
+    if (model) reasoningMeta.model = model;
+    if (think_level) reasoningMeta.think_level = think_level;
+    const tier = formatThinkTier(reasoningMeta.think_level);
+    if (!reasoningDoneFlag) {
+      const span = reasoningBadge.querySelector(".reasoning-text");
+      if (span) {
+        const sec = ((performance.now() - thinkStartMs) / 1000).toFixed(1);
+        span.textContent = tier ? `추론 중 · ${tier} · ${sec}초` : `추론 중 · ${sec}초`;
+      }
+    }
+  }
+
   function appendThinking(delta) {
     currentThinking += delta;
     reasoningDetail.textContent = currentThinking;
@@ -458,12 +479,15 @@ export function createAssistantMessageShell({
     reasoningDoneFlag = true;
     clearInterval(thinkTimer);
     reasoningBadge.classList.remove("is-thinking");
+    const tier = formatThinkTier(reasoningMeta.think_level);
+    const metaDesc = [reasoningMeta.model, tier ? `Think ${tier}` : ""].filter(Boolean).join(" · ");
     reasoningBadge.innerHTML = `<span class="reasoning-text">추론 완료</span>${SVG_CHEVRON_RIGHT}`;
-    reasoningBadge.title = elapsedSec ? `추론 시간 ${elapsedSec}초` : "추론 과정 보기";
+    reasoningBadge.title = [metaDesc, elapsedSec ? `${elapsedSec}초` : ""].filter(Boolean).join(" — ") || "추론 과정 보기";
     if (!currentThinking) {
-      reasoningDetail.textContent = elapsedSec
-        ? `논문 문맥 분석 및 추론 완료 (${elapsedSec}초)`
-        : "논문 문맥 분석 및 추론 완료";
+      const parts = ["논문 문맥 분석 및 추론 완료"];
+      if (metaDesc) parts.push(`[${metaDesc}]`);
+      if (elapsedSec) parts.push(`(${elapsedSec}초)`);
+      reasoningDetail.textContent = parts.join(" ");
     }
   }
 
@@ -502,6 +526,12 @@ export function createAssistantMessageShell({
     }
     if (meta.read_paper) {
       setReadPaper(meta.read_paper);
+    }
+    if (meta.effective_model || meta.effective_think) {
+      setReasoningMeta({
+        model: meta.effective_model || reasoningMeta.model,
+        think_level: meta.effective_think || reasoningMeta.think_level,
+      });
     }
     markReasoningDone(meta.elapsed);
 
@@ -585,6 +615,7 @@ export function createAssistantMessageShell({
   return {
     element: wrap,
     setReadPaper,
+    setReasoningMeta,
     appendThinking,
     markReasoningDone,
     appendDelta,

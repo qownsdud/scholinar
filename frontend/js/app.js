@@ -109,9 +109,10 @@ function speakText(text) {
   const stopBtn = document.getElementById("btnGlobalTtsStop");
 
   const voices = "speechSynthesis" in window ? window.speechSynthesis.getVoices() : [];
-  if (window.scholinarDesktop && (!("speechSynthesis" in window) || voices.length === 0)) {
+  const desktopBridge = /** @type {any} */ (window).scholinarDesktop;
+  if (desktopBridge && (!("speechSynthesis" in window) || voices.length === 0)) {
     stopBtn?.classList.remove("hidden");
-    window.scholinarDesktop.speakSystem(clean, isKorean).finally(() => {
+    desktopBridge.speakSystem(clean, isKorean).finally(() => {
       stopBtn?.classList.add("hidden");
     });
     return;
@@ -141,7 +142,7 @@ function speakText(text) {
 
 document.getElementById("btnGlobalTtsStop")?.addEventListener("click", () => {
   window.speechSynthesis?.cancel();
-  window.scholinarDesktop?.stopSpeakSystem?.();
+  /** @type {any} */ (window).scholinarDesktop?.stopSpeakSystem?.();
   document.getElementById("btnGlobalTtsStop")?.classList.add("hidden");
 });
 
@@ -152,7 +153,7 @@ const pdfReader = new ScholinarPdfReader({
     state.quotedPage = pageNumber;
     renderComposerContextBar();
     updateSendButtonVisual();
-    chatInput.focus();
+    chatInput?.focus();
   },
   onAskInChat: (questionText, quoteText, pageNumber) => {
     state.quotedSelection = quoteText || "";
@@ -622,13 +623,39 @@ function renderSideCards(thread) {
   } else {
     sourcesCardList.innerHTML = "";
     papers.forEach((p) => {
+      const libPaper = state.libraryPapers.find((x) => x.id === p.id);
+      const briefStatus =
+        p.paper_brief_status || libPaper?.paper_brief_status || (p.has_paper_brief ? "ready" : "idle");
+      const pillHtml =
+        briefStatus === "indexing"
+          ? `<button type="button" class="brief-status-pill is-indexing" title="백그라운드에서 논문 전체 구조 브리프를 생성하고 있습니다">정독 중</button>`
+          : briefStatus === "ready" || briefStatus === "fallback" || p.has_paper_brief
+          ? `<button type="button" class="brief-status-pill is-ready" title="클릭하여 논문 전체 구조 브리프(Paper Map) 보기">${briefStatus === "ready" ? "브리프" : "요약맵"}</button>`
+          : "";
+
       const row = document.createElement("div");
       row.className = "source-paper-row";
       row.dataset.paperPreview = p.id;
       row.innerHTML = `
         <span class="pdf-badge-icon">PDF</span>
         <span class="truncate-text">${escapeHtml(p.title || p.filename)}</span>
+        ${pillHtml}
       `;
+      row.querySelector(".brief-status-pill")?.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const resp = await fetch(`/api/papers/${p.id}/brief`);
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const data = await resp.json();
+          openArtifactViewerModal({
+            title: `${(p.title || p.filename).slice(0, 28)} — 논문 전체 브리프`,
+            kind: "document",
+            content: data.paper_brief || "아직 생성된 브리프가 없습니다.",
+          });
+        } catch (err) {
+          showToast(`브리프 불러오기 실패: ${err.message}`);
+        }
+      });
       row.addEventListener("click", () => openPaperInRightPane(p.id));
       sourcesCardList.appendChild(row);
     });
@@ -903,6 +930,8 @@ async function sendChatMessage({
           const pTotal = Number(evt.total || 0);
           updateParagraphNavPills(pIdx, pTotal);
           await openPaperInRightPane(evt.paper_id, evt.paragraph);
+        } else if (evt.type === "reasoning_start") {
+          assistantShell.setReasoningMeta(evt);
         } else if (evt.type === "thinking_delta") {
           assistantShell.appendThinking(evt.text);
         } else if (evt.type === "reasoning_done") {
@@ -1139,8 +1168,9 @@ async function handlePdfFilesUpload(fileList) {
       threadTitleEl.textContent = state.currentThread.title;
       renderSideCards(state.currentThread);
     }
-    await openPaperInRightPane(lastUploaded.id);
-    showToast(`'${lastUploaded.title.slice(0, 34)}' 논문이 열렸습니다.`);
+    btnOpenLibrary?.classList.add("has-active-paper");
+    chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
+    showToast(`'${lastUploaded.title.slice(0, 34)}' 논문이 채팅에 첨부되었습니다.`);
   }
 }
 
@@ -1568,8 +1598,9 @@ async function triggerNativeOrWebPdfOpen() {
           renderThreadHistoryList();
         }
       }
-      await openPaperInRightPane(last.id);
-      showToast(`'${last.title.slice(0, 32)}' 논문이 열렸습니다.`);
+      btnOpenLibrary?.classList.add("has-active-paper");
+      chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
+      showToast(`'${last.title.slice(0, 32)}' 논문이 채팅에 첨부되었습니다.`);
     }
     return;
   }
@@ -1745,6 +1776,7 @@ document.getElementById("btnCloseAnnotationsSidebar")?.addEventListener("click",
 let isResizingSplit = false;
 splitResizer?.addEventListener("mousedown", (e) => {
   isResizingSplit = true;
+  workspaceSplit?.classList.add("is-resizing");
   splitResizer.classList.add("dragging");
   document.body.style.cursor = "col-resize";
   e.preventDefault();
@@ -1762,6 +1794,7 @@ document.addEventListener("mousemove", (e) => {
 document.addEventListener("mouseup", () => {
   if (isResizingSplit) {
     isResizingSplit = false;
+    workspaceSplit?.classList.remove("is-resizing");
     splitResizer.classList.remove("dragging");
     document.body.style.cursor = "";
     if (pdfReader.zoomSelect.value === "page-width") {
@@ -1821,8 +1854,9 @@ window.addEventListener("drop", async (e) => {
             renderThreadHistoryList();
           }
         }
-        await openPaperInRightPane(last.id);
-        showToast(`'${last.title.slice(0, 32)}' 논문이 열렸습니다.`);
+        btnOpenLibrary?.classList.add("has-active-paper");
+        chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
+        showToast(`'${last.title.slice(0, 32)}' 논문이 채팅에 첨부되었습니다.`);
         return;
       }
     }
@@ -1851,6 +1885,8 @@ const prefResponseLang = document.getElementById("prefResponseLang");
 const prefReadingDepth = document.getElementById("prefReadingDepth");
 const prefUserInitial = document.getElementById("prefUserInitial");
 const prefFastInline = document.getElementById("prefFastInline");
+const prefAutoThinkRouting = document.getElementById("prefAutoThinkRouting");
+const prefAutoIndexPaper = document.getElementById("prefAutoIndexPaper");
 
 function switchSettingsSectionTab(secName) {
   document.querySelectorAll("[data-sec-tab]").forEach((btn) => {
@@ -2000,6 +2036,8 @@ async function openSettingsModal(initialSection = "ai") {
     if (prefReadingDepth) prefReadingDepth.value = sv.reading_depth || "liner_standard";
     if (prefUserInitial) prefUserInitial.value = sv.user_initial || "배";
     if (prefFastInline) prefFastInline.checked = sv.fast_inline !== false;
+    if (prefAutoThinkRouting) prefAutoThinkRouting.checked = sv.auto_think_routing !== false;
+    if (prefAutoIndexPaper) prefAutoIndexPaper.checked = sv.auto_index_paper !== false;
     geminiKeySavedHint.textContent = st.gemini_api_configured
       ? `현재 저장된 인증키: ${st.gemini_api_key_masked} (새 키를 입력하면 덮어씁니다)`
       : "저장된 Gemini API 키가 없습니다.";
@@ -2156,6 +2194,8 @@ document.getElementById("btnSaveSettings")?.addEventListener("click", async () =
     reading_depth: prefReadingDepth?.value || "liner_standard",
     user_initial: (prefUserInitial?.value || "배").trim() || "배",
     fast_inline: prefFastInline ? prefFastInline.checked : true,
+    auto_think_routing: prefAutoThinkRouting ? prefAutoThinkRouting.checked : true,
+    auto_index_paper: prefAutoIndexPaper ? prefAutoIndexPaper.checked : true,
   };
   if (geminiApiKeyInput.value.trim()) {
     payload.gemini_api_key = geminiApiKeyInput.value.trim();
@@ -2274,6 +2314,28 @@ if (window.scholinarDesktop) {
     }
     await attachPaperToCurrentThread(paper);
     showToast(`파일 탐색기에서 '${paper.title.slice(0, 30)}' 논문을 열었습니다.`);
+  });
+
+  window.scholinarDesktop.onPaperBriefUpdated?.((payload) => {
+    if (!payload?.paper_id) return;
+    const { paper_id, status } = payload;
+    const libTarget = state.libraryPapers.find((p) => p.id === paper_id);
+    if (libTarget) {
+      libTarget.paper_brief_status = status;
+      if (status === "ready" || status === "fallback") {
+        libTarget.has_paper_brief = true;
+      }
+    }
+    if (state.currentThread?.papers) {
+      const thTarget = state.currentThread.papers.find((p) => p.id === paper_id);
+      if (thTarget) {
+        thTarget.paper_brief_status = status;
+        if (status === "ready" || status === "fallback") {
+          thTarget.has_paper_brief = true;
+        }
+      }
+      renderSideCards(state.currentThread);
+    }
   });
 }
 

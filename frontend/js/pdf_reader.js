@@ -1,3 +1,4 @@
+// @ts-nocheck
 import * as pdfjsLib from "/vendor/pdfjs/build/pdf.mjs";
 import {
   renderAcademicMarkdown,
@@ -161,6 +162,8 @@ export class ScholinarPdfReader {
     /** @type {AbortController | null} */
     this.inlineAbortController = null;
     this.lastInlineAnswerPlain = "";
+    /** @type {number | null} */
+    this.inlineTypeTimer = null;
     /** @type {string | null} */
     this.pulsingAnnotationId = null;
     this.pageTextSnippetCache = new Map(); // `${paperId}:${pageNum}` -> snippet
@@ -194,12 +197,8 @@ export class ScholinarPdfReader {
     this.linkService.setViewer(this.pdfViewer);
 
     this.eventBus.on("pagesinit", () => {
-      const cw = this.viewerContainer.clientWidth;
-      if (cw > 940) {
-        this.pdfViewer.currentScaleValue = "1.56";
-        this.zoomSelect.value = "1.56";
-      } else {
-        this.pdfViewer.currentScaleValue = "page-width";
+      this.pdfViewer.currentScaleValue = "page-width";
+      if (this.zoomSelect) {
         this.zoomSelect.value = "page-width";
       }
       this.pageCountEl.textContent = String(this.pdfViewer.pagesCount || 1);
@@ -714,6 +713,10 @@ export class ScholinarPdfReader {
     if (this.inlineAbortController) {
       this.inlineAbortController.abort();
     }
+    if (this.inlineTypeTimer) {
+      clearInterval(this.inlineTypeTimer);
+      this.inlineTypeTimer = null;
+    }
     this.inlineAbortController = new AbortController();
 
     this.pinnedInlineSelection = selState;
@@ -747,13 +750,55 @@ export class ScholinarPdfReader {
       ? this.getModelConfig()
       : {};
 
-    let accMd = "";
-    let rafPending = false;
-    const flushInlineRender = () => {
-      rafPending = false;
-      this.inlineTextEl.innerHTML = renderAcademicMarkdown(accMd, {
-        isStreaming: true,
+    let targetMd = "";
+    let shownLen = 0;
+    let streamDone = false;
+    let doneFollowups = [];
+
+    const finalizeInlineCard = () => {
+      if (this.inlineTypeTimer) {
+        clearInterval(this.inlineTypeTimer);
+        this.inlineTypeTimer = null;
+      }
+      this.lastInlineAnswerPlain = stripMarkupForPlainPrompt(targetMd);
+      this.inlineTextEl.innerHTML = renderAcademicMarkdown(targetMd, {
+        isStreaming: false,
       });
+      if (doneFollowups.length > 0) {
+        this.inlineFollowupsWrap.classList.remove("hidden");
+        this.inlineFollowupsList.innerHTML = "";
+        doneFollowups.forEach((q) => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "followup-card-btn";
+          b.innerHTML = renderFollowupLabelHtml(q);
+          b.addEventListener("click", () => {
+            this.onAskInChat?.(
+              stripMarkupForPlainPrompt(q),
+              selState.text,
+              selState.pageNumber
+            );
+          });
+          this.inlineFollowupsList.appendChild(b);
+        });
+      }
+    };
+
+    const ensureTypeTimer = () => {
+      if (this.inlineTypeTimer) return;
+      this.inlineTypeTimer = window.setInterval(() => {
+        if (shownLen < targetMd.length) {
+          const remaining = targetMd.length - shownLen;
+          const step = remaining > 180 ? 5 : 3;
+          shownLen = Math.min(targetMd.length, shownLen + step);
+          this.inlineTextEl.innerHTML = renderAcademicMarkdown(
+            targetMd.slice(0, shownLen),
+            { isStreaming: true }
+          );
+        } else if (streamDone) {
+          finalizeInlineCard();
+        }
+      }, 24);
     };
 
     try {
@@ -799,40 +844,20 @@ export class ScholinarPdfReader {
 
           if (evt.type === "delta") {
             this.inlineLoading.classList.add("hidden");
-            accMd += evt.text;
-            if (!rafPending) {
-              rafPending = true;
-              requestAnimationFrame(flushInlineRender);
-            }
+            targetMd += evt.text;
+            ensureTypeTimer();
           } else if (evt.type === "error") {
             this.inlineLoading.classList.add("hidden");
             this.inlineTextEl.textContent = evt.message || "오류가 발생했습니다.";
           } else if (evt.type === "done") {
             this.inlineLoading.classList.add("hidden");
-            const finalBody = evt.body || accMd;
-            this.lastInlineAnswerPlain = stripMarkupForPlainPrompt(finalBody);
-            this.inlineTextEl.innerHTML = renderAcademicMarkdown(finalBody, {
-              isStreaming: false,
-            });
-
-            const fups = evt.followups || [];
-            if (fups.length > 0) {
-              this.inlineFollowupsWrap.classList.remove("hidden");
-              this.inlineFollowupsList.innerHTML = "";
-              fups.forEach((q) => {
-                const b = document.createElement("button");
-                b.type = "button";
-                b.className = "followup-card-btn";
-                b.innerHTML = renderFollowupLabelHtml(q);
-                b.addEventListener("click", () => {
-                  this.onAskInChat?.(
-                    stripMarkupForPlainPrompt(q),
-                    selState.text,
-                    selState.pageNumber
-                  );
-                });
-                this.inlineFollowupsList.appendChild(b);
-              });
+            targetMd = evt.body || targetMd;
+            doneFollowups = evt.followups || [];
+            streamDone = true;
+            if (shownLen >= targetMd.length) {
+              finalizeInlineCard();
+            } else {
+              ensureTypeTimer();
             }
           }
         }
@@ -846,6 +871,10 @@ export class ScholinarPdfReader {
   }
 
   closeInlineAiCard() {
+    if (this.inlineTypeTimer) {
+      clearInterval(this.inlineTypeTimer);
+      this.inlineTypeTimer = null;
+    }
     if (this.inlineAbortController) {
       this.inlineAbortController.abort();
       this.inlineAbortController = null;

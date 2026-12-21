@@ -249,6 +249,13 @@
               </svg>
               <span>1분 핵심 읽기</span>
             </button>
+            <button class="quick-pill" data-quick-skill="study_kickoff" data-quick-prompt="이 논문을 공부하기 위한 독해 브리핑을 만들어줘">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2.5 3.5h4.2c.7 0 1.3.6 1.3 1.3v8.2c-.3-.5-.9-.8-1.5-.8H2.5V3.5Z"/>
+                <path d="M13.5 3.5H9.3c-.7 0-1.3.6-1.3 1.3v8.2c.3-.5.9-.8 1.5-.8h4V3.5Z"/>
+              </svg>
+              <span>독해 브리핑</span>
+            </button>
             <button class="quick-pill" data-quick-skill="paragraph_start" data-quick-prompt="한 문단씩 읽혀줘.">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round">
                 <path d="M2.5 4h11M2.5 8h11M2.5 12h7"/>
@@ -314,9 +321,13 @@
                       <strong>원고 리뷰 <code>/peer-review</code></strong>
                       <span>학회 동료 심사(Peer Review) 기준 독창성·엄밀성·한계 분석</span>
                     </button>
-                    <button class="popover-item" data-skill-select="qa" data-prompt="논문에 등장하는 핵심 수식과 기호를 LaTeX 수식과 함께 물리적·수학적 의미까지 하나씩 해설해줘">
+                    <button class="popover-item" data-skill-select="math_explain" data-prompt="논문에 등장하는 핵심 수식과 기호를 LaTeX 수식과 함께 물리적·수학적 의미까지 하나씩 해설해줘">
                       <strong>수식·알고리즘 해부 <code>/math-explain</code></strong>
-                      <span>LaTeX 수식과 변수의 물리적·제어적 의미를 단계별로 풀이</span>
+                      <span>3계층 스캐폴딩으로 수식·손실함수의 물리·기하적 강제 원리를 풀이</span>
+                    </button>
+                    <button class="popover-item" data-skill-select="study_kickoff" data-prompt="이 논문을 공부하기 위한 독해 브리핑(핵심 문제, 필수 기호, 정독 가이드, 학습 로드맵)을 만들어줘">
+                      <strong>독해 브리핑 <code>/study-kickoff</code></strong>
+                      <span>결론 스포일러 없이 필수 기호·정독 승부처·단계별 학습 로드맵 안내</span>
                     </button>
                   </div>
                 </div>
@@ -453,11 +464,11 @@
               </svg>
             </button>
             <select id="zoomSelect" class="zoom-select" title="확대/축소 비율">
-              <option value="page-width">너비 맞춤</option>
+              <option value="page-width" selected>너비 맞춤</option>
               <option value="1.0">100%</option>
               <option value="1.25">125%</option>
               <option value="1.4">140%</option>
-              <option value="1.56" selected>156%</option>
+              <option value="1.56">156%</option>
               <option value="1.75">175%</option>
               <option value="2.0">200%</option>
             </select>
@@ -847,6 +858,20 @@
               <div>
                 <strong>인라인 드래그 해설·번역 및 용어 패널 초고속 응답 모드</strong>
                 <span>PDF 드래그 팝업과 용어 클릭 시 자동으로 빠른 추론(Low Think)을 사용해 지연 없이 즉시 스트리밍합니다.</span>
+              </div>
+            </label>
+            <label class="checkbox-pref-row">
+              <input type="checkbox" id="prefAutoThinkRouting" checked />
+              <div>
+                <strong>작업별 추론 강도(Think) 자동 분기</strong>
+                <span>번역·인라인·문단 정독은 Low로 즉시 응답하고, 1분 핵심 읽기·독해 브리핑은 Medium, 피어 리뷰·인용 검증·수식 해부는 High로 자동 상향합니다.</span>
+              </div>
+            </label>
+            <label class="checkbox-pref-row">
+              <input type="checkbox" id="prefAutoIndexPaper" checked />
+              <div>
+                <strong>PDF 열기 직후 백그라운드 전체 정독 (Paper Map)</strong>
+                <span>논문을 추가하면 비동기로 전체 섹션·수식·표·실패 경계를 1회 인덱싱해 이후 모든 질의에 전역 맥락으로 주입합니다.</span>
               </div>
             </label>
           </div>

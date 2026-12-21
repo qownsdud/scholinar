@@ -1,6 +1,7 @@
 {
   "name": "scholinar",
   "productName": "Scholinar",
+  "desktopName": "scholinar.desktop",
   "version": "1.0.0",
   "description": "깨짐 없는 학술 논문 PDF 드래그 해설·번역 및 문단별 AI 정독 데스크톱 프로그램 (Antigravity Gemini 연동)",
   "author": "Scholinar <local@scholinar.app>",
@@ -49,6 +50,10 @@
       {
         "from": "data/sample/poil_test.pdf",
         "to": "sample/poil_test.pdf"
+      },
+      {
+        "from": "build/icons",
+        "to": "icons"
       }
     ],
     "fileAssociations": [
@@ -72,6 +77,7 @@
       "executableArgs": [
         "--no-sandbox"
       ],
+      "syncDesktopName": true,
       "desktop": {
         "entry": {
           "Name": "Scholinar",
@@ -93,7 +99,9 @@
         "xdg-utils",
         "libatspi2.0-0 | libatspi2.0-0t64",
         "libuuid1",
-        "libsecret-1-0"
+        "libsecret-1-0",
+        "libasound2 | libasound2t64",
+        "libgbm1"
       ]
     },
     "win": {
@@ -106,10 +114,15 @@
         }
       ],
       "icon": "build/icons/icon.ico",
-      "signAndEditExecutable": false
+      "signExecutable": false
     },
     "nsis": {
       "artifactName": "Scholinar-Setup-${version}.exe",
+      "script": "build/installer.nsi",
+      "warningsAsErrors": false,
+      "installerIcon": "build/icons/icon.ico",
+      "uninstallerIcon": "build/icons/icon.ico",
+      "installerHeaderIcon": "build/icons/icon.ico",
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,

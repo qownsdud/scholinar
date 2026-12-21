@@ -27,6 +27,8 @@ export class ScholinarStore {
         response_lang: "ko_en", // 'ko_en' | 'ko_only' | 'en'
         reading_depth: "liner_standard", // 'liner_standard' | 'deep_math'
         fast_inline: true,
+        auto_think_routing: true,
+        auto_index_paper: true,
         user_initial: "배",
       },
     };
@@ -58,6 +60,8 @@ export class ScholinarStore {
           response_lang: "ko_en",
           reading_depth: "liner_standard",
           fast_inline: true,
+          auto_think_routing: true,
+          auto_index_paper: true,
           user_initial: "배",
           ...(parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {}),
         },
@@ -146,6 +150,8 @@ export class ScholinarStore {
       "response_lang",
       "reading_depth",
       "fast_inline",
+      "auto_think_routing",
+      "auto_index_paper",
       "user_initial",
     ];
     for (const k of allowed) {
@@ -175,6 +181,9 @@ export class ScholinarStore {
     full_text = "",
     paragraphs = [],
     sections = [],
+    paper_brief = "",
+    paper_brief_status = "idle",
+    paper_brief_updated_at = 0,
   }) {
     const now = Date.now() / 1000;
     const record = {
@@ -189,11 +198,28 @@ export class ScholinarStore {
       full_text,
       paragraphs,
       sections,
+      paper_brief,
+      paper_brief_status,
+      paper_brief_updated_at,
       created_at: now,
     };
     this.state.papers.unshift(record);
     this._save();
     return this.getPaper(id, false);
+  }
+
+  updatePaperBrief(paperId, { paper_brief, paper_brief_status } = {}) {
+    const found = this.state.papers.find((p) => p.id === paperId);
+    if (!found) return null;
+    if (paper_brief !== undefined) {
+      found.paper_brief = paper_brief;
+    }
+    if (paper_brief_status !== undefined) {
+      found.paper_brief_status = paper_brief_status;
+    }
+    found.paper_brief_updated_at = Date.now() / 1000;
+    this._save();
+    return this.getPaper(paperId, false);
   }
 
   findPaperByHash(contentHash) {
@@ -227,12 +253,22 @@ export class ScholinarStore {
   getPaper(paperId, includeText = true) {
     const found = this.state.papers.find((p) => p.id === paperId);
     if (!found) return null;
+    const briefStatus =
+      found.paper_brief_status || (found.paper_brief ? "ready" : "idle");
+    const hasBrief = Boolean(found.paper_brief);
     if (includeText) {
-      return { ...found };
+      return {
+        ...found,
+        paper_brief: found.paper_brief || "",
+        paper_brief_status: briefStatus,
+        has_paper_brief: hasBrief,
+      };
     }
-    const { full_text, paragraphs, ...lite } = found;
+    const { full_text, paragraphs, paper_brief, ...lite } = found;
     return {
       ...lite,
+      paper_brief_status: briefStatus,
+      has_paper_brief: hasBrief,
       paragraph_count: Array.isArray(paragraphs) ? paragraphs.length : 0,
     };
   }
@@ -251,6 +287,8 @@ export class ScholinarStore {
         year: p.year,
         filename: p.filename,
         page_count: p.page_count,
+        paper_brief_status: p.paper_brief_status || (p.paper_brief ? "ready" : "idle"),
+        has_paper_brief: Boolean(p.paper_brief),
         created_at: p.created_at,
       }));
   }
