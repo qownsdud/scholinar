@@ -488,6 +488,12 @@ export class ScholinarPdfReader {
       }
 
       if (!this.activeSelectionState?.text || inEditable) return;
+      if (
+        document.getElementById("pdfPane")?.classList.contains("hidden") ||
+        document.querySelector(".modal-backdrop:not(.hidden)")
+      ) {
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
         e.preventDefault();
@@ -900,12 +906,15 @@ export class ScholinarPdfReader {
     this.activePaperId = paperMeta.id;
     this._renderTabs();
 
-    if (!switching && this.currentPdfDoc) {
-      return;
-    }
-
     this.closeInlineAiCard();
     this.guidedParagraphFocus = null;
+    this.activeSelectionState = null;
+    this.selectionMenu?.classList.add("hidden");
+
+    if (!switching && this.currentPdfDoc) {
+      this._refreshAllPageOverlays();
+      return;
+    }
 
     if (this.loadingTask) {
       try {
@@ -950,16 +959,41 @@ export class ScholinarPdfReader {
     });
   }
 
+  _clearViewerDocumentAndOverlays() {
+    this.closeInlineAiCard();
+    this.guidedParagraphFocus = null;
+    this.activeSelectionState = null;
+    this.selectionMenu?.classList.add("hidden");
+    if (this.findWrap && !this.findWrap.classList.contains("hidden")) {
+      this.findWrap.classList.add("hidden");
+      if (this.findInput) this.findInput.value = "";
+      if (this.findCountEl) this.findCountEl.textContent = "";
+    }
+    if (this.loadingTask) {
+      try {
+        this.loadingTask.destroy();
+      } catch {}
+      this.loadingTask = null;
+    }
+    this.currentPdfDoc = null;
+    this.annotations = [];
+    try {
+      this.pdfViewer?.setDocument(null);
+      this.linkService?.setDocument(null, null);
+    } catch {}
+  }
+
   closeTab(paperId, onAllClosed) {
     this.openTabs = this.openTabs.filter((t) => t.id !== paperId);
     if (this.openTabs.length === 0) {
       this.activePaperId = null;
-      this.currentPdfDoc = null;
+      this._clearViewerDocumentAndOverlays();
       this._renderTabs();
       document.getElementById("pdfPane")?.classList.add("hidden");
       document.getElementById("splitResizer")?.classList.add("hidden");
       document.getElementById("workspaceSplit")?.classList.remove("pdf-open", "pdf-maximized");
       document.getElementById("btnToggleArtifactsCompact")?.classList.add("hidden");
+      document.getElementById("threadSideCards")?.classList.remove("floating-open");
       onAllClosed?.();
       this.onAllTabsClosed?.();
       return;
@@ -969,6 +1003,53 @@ export class ScholinarPdfReader {
     } else {
       this._renderTabs();
     }
+  }
+
+  async resetAndClose({ silent = true } = {}) {
+    this._clearViewerDocumentAndOverlays();
+    this.openTabs = [];
+    this.activePaperId = null;
+    this._renderTabs();
+    document.getElementById("pdfPane")?.classList.add("hidden");
+    document.getElementById("splitResizer")?.classList.add("hidden");
+    document.getElementById("workspaceSplit")?.classList.remove("pdf-open", "pdf-maximized");
+    document.getElementById("btnToggleArtifactsCompact")?.classList.add("hidden");
+    document.getElementById("threadSideCards")?.classList.remove("floating-open");
+    document.getElementById("annotationsSidebar")?.classList.add("hidden");
+    document.getElementById("btnToggleAnnotationsSidebar")?.classList.remove("active");
+    if (!silent) {
+      this.onAllTabsClosed?.();
+    }
+  }
+
+  async syncThreadPapers(papers = [], preferredActiveId = null) {
+    const validPapers = Array.isArray(papers) ? papers.filter((p) => p && p.id) : [];
+    const pdfPaneEl = document.getElementById("pdfPane");
+    const isPaneVisible = pdfPaneEl && !pdfPaneEl.classList.contains("hidden");
+
+    if (validPapers.length === 0) {
+      await this.resetAndClose({ silent: true });
+      return;
+    }
+
+    if (!isPaneVisible) {
+      // Keep pane closed (respecting v1.0.1 non-auto-open behavior), but purge stale tab/doc context from prior thread
+      this._clearViewerDocumentAndOverlays();
+      this.openTabs = [];
+      this.activePaperId = null;
+      this._renderTabs();
+      return;
+    }
+
+    // Pane is already visible -> sync tabs strictly to this thread's papers and open preferred active paper
+    this.openTabs = validPapers.map((p) => ({
+      id: p.id,
+      title: p.title || p.filename,
+      filename: p.filename,
+    }));
+    const target =
+      validPapers.find((p) => p.id === preferredActiveId) || validPapers[0];
+    await this.openPaper(target);
   }
 
   scrollToPage(pageNumber) {

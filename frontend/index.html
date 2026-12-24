@@ -40,12 +40,13 @@
 
         <!-- Expanded Navigation Links -->
         <nav class="sidebar-nav-links">
-          <button type="button" id="navThreadsBtn" class="sidebar-nav-item active">
+          <button type="button" id="navThreadsBtn" class="sidebar-nav-item">
             <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5">
               <rect x="3" y="3.5" width="14" height="11" rx="2"/>
               <path d="M6.5 7.5h7M6.5 10.5h4.5M7 14.5l-2.5 2.3v-2.3"/>
             </svg>
-            <span>학술 스레드</span>
+            <span style="flex:1;">학술 스레드</span>
+            <span id="sidebarThreadCountBadge" class="sidebar-nav-badge hidden">0</span>
           </button>
           <button type="button" id="btnOpenLibraryRail" class="sidebar-nav-item">
             <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
@@ -67,7 +68,23 @@
 
       <!-- Expanded Thread History List -->
       <div class="sidebar-threads-section">
-        <div class="sidebar-section-label">최근 스레드</div>
+        <div class="sidebar-section-header">
+          <span class="sidebar-section-label">스레드 기록</span>
+        </div>
+        <div class="sidebar-thread-search-wrap">
+          <svg class="sidebar-search-icon" viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <circle cx="7" cy="7" r="4.5"/>
+            <path d="m13.2 13.2-2.7-2.7"/>
+          </svg>
+          <input
+            id="sidebarThreadSearchInput"
+            type="text"
+            class="sidebar-thread-search-input"
+            placeholder="스레드 검색..."
+            autocomplete="off"
+          />
+          <button type="button" id="btnClearSidebarSearch" class="sidebar-search-clear hidden" title="검색어 지우기">✕</button>
+        </div>
         <div id="threadListContainer" class="sidebar-thread-list"></div>
       </div>
 
@@ -118,22 +135,63 @@
     <!-- Main Rounded Workspace Surface -->
     <div id="workspaceSplit" class="workspace-split">
       <!-- LEFT PANE: Liner AI Chat & Guided Reading -->
-      <section id="chatPane" class="chat-pane">
+      <section id="chatPane" class="chat-pane view-home">
         <!-- Top Header (Clean borderless Liner style) -->
         <header class="chat-header">
           <div class="chat-header-left">
-            <button id="btnHeaderHistory" class="subtle-icon-btn" title="사이드바 토글">
+            <button id="btnExpandSidebarHeader" class="subtle-icon-btn" title="사이드바 펼치기">
+              <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5">
+                <rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/>
+                <path d="M7.5 3.5v13"/>
+              </svg>
+            </button>
+
+            <button id="btnHeaderBackHome" class="subtle-icon-btn hidden" title="새 스레드 홈으로 이동">
               <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M15.5 10H4.5M9 5.5 4.5 10 9 14.5"/>
               </svg>
             </button>
-            <span class="header-chat-icon">
-              <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H7l-3.5 2.8V5.5a1 1 0 0 1 1-1Z"/>
-                <path d="M6.5 8h7M6.5 11h4.5"/>
-              </svg>
-            </span>
-            <h1 id="threadTitleEl" class="thread-title" title="클릭하여 스레드 제목 변경">논문 속독</h1>
+
+            <!-- Active Thread Title & Actions (Shown in view-thread) -->
+            <div id="headerThreadGroup" class="header-thread-group hidden">
+              <span id="headerThreadIcon" class="header-chat-icon">
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3.5 4.5h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H7l-3.5 2.8V5.5a1 1 0 0 1 1-1Z"/>
+                  <path d="M6.5 8h7M6.5 11h4.5"/>
+                </svg>
+              </span>
+              <button type="button" id="btnHeaderPinBadge" class="header-pin-badge hidden" title="상단 고정됨 (클릭하여 해제)">
+                <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="currentColor">
+                  <path d="m9.8 2.2 4 4-1.4.5-2.2 2.2.4 2.3-1.1 1.1-2.4-2.4-3.4 3.4-.8-.8 3.4-3.4-2.4-2.4 1.1-1.1 2.3.4 2.2-2.2.5-1.4Z"/>
+                </svg>
+              </button>
+              <div id="threadTitleWrap" class="thread-title-wrap" title="클릭하여 스레드 제목 변경">
+                <h1 id="threadTitleEl" class="thread-title">새 스레드</h1>
+                <button type="button" id="btnEditThreadTitle" class="header-edit-title-btn" title="제목 변경">
+                  <svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11.2 2.3 13.7 4.8 5.4 13.1H2.9v-2.5l8.3-8.3Z"/>
+                  </svg>
+                </button>
+              </div>
+              <button type="button" id="btnHeaderThreadMore" class="subtle-icon-btn header-thread-more-btn" title="스레드 옵션 (이름 변경 · 고정 · 삭제)">
+                <svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor">
+                  <circle cx="4.5" cy="10" r="1.3"/>
+                  <circle cx="10" cy="10" r="1.3"/>
+                  <circle cx="15.5" cy="10" r="1.3"/>
+                </svg>
+              </button>
+            </div>
+
+            <!-- Threads Hub Header Label (Shown in view-threads-hub) -->
+            <div id="headerHubGroup" class="header-hub-group hidden">
+              <span class="header-hub-title">학술 스레드</span>
+              <span id="headerHubCountBadge" class="mini-count">0</span>
+            </div>
+
+            <!-- Home Header Subtle Label (Shown in view-home) -->
+            <div id="headerHomeGroup" class="header-home-group">
+              <span class="header-home-badge">Scholar AI</span>
+            </div>
           </div>
 
           <div class="chat-header-right">
@@ -162,7 +220,60 @@
         <!-- Chat Body + Right Sticky Cards (Frame 1) -->
         <div class="chat-body-layout">
           <div id="chatScrollArea" class="chat-scroll-area">
-            <div id="messagesContainer" class="messages-container"></div>
+            <!-- 1. Liner Draft Home Hero (Shown in view-home, no DB thread created yet) -->
+            <div id="homeHeroSection" class="home-hero-section">
+              <div class="home-hero-mark">
+                <svg viewBox="0 0 28 28" width="26" height="26" fill="none">
+                  <path d="M22.8 5.2 5.1 11.9c-.68.26-.66 1.24.03 1.46l7.2 2.26 2.26 7.2c.22.69 1.2.71 1.46.03L22.8 5.2Z" fill="#181917"/>
+                  <path d="M12.33 15.67 22.8 5.2" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round"/>
+                </svg>
+              </div>
+              <h2 class="home-hero-title">어떤 논문을 읽고 검증할까요?</h2>
+              <p class="home-hero-sub">PDF 원문을 첨부하거나 arXiv 번호 · DOI · 연구 질문을 입력하면 수식과 근거 페이지까지 정확히 해독합니다</p>
+            </div>
+
+            <!-- 2. All Academic Threads Directory Hub (Shown in view-threads-hub) -->
+            <div id="threadsHubSection" class="threads-hub-section hidden">
+              <div class="threads-hub-top">
+                <div>
+                  <h2 class="threads-hub-heading">학술 스레드</h2>
+                  <p class="threads-hub-desc">논문 독해 기록과 연구 대화를 검색하고 관리합니다</p>
+                </div>
+                <button type="button" id="btnHubNewThread" class="primary-olive-btn">
+                  <svg viewBox="0 0 18 18" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+                    <path d="M9 3.5v11M3.5 9h11"/>
+                  </svg>
+                  <span>새 스레드</span>
+                </button>
+              </div>
+
+              <div class="threads-hub-controls">
+                <div class="threads-hub-search-box">
+                  <svg viewBox="0 0 18 18" width="14.5" height="14.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                    <circle cx="8" cy="8" r="5"/>
+                    <path d="m14.8 14.8-3.1-3.1"/>
+                  </svg>
+                  <input
+                    id="hubThreadSearchInput"
+                    type="text"
+                    class="threads-hub-search-input"
+                    placeholder="스레드 제목, 연결된 논문명, 대화 내용 검색..."
+                    autocomplete="off"
+                  />
+                  <button type="button" id="btnClearHubSearch" class="sidebar-search-clear hidden" title="검색어 지우기">✕</button>
+                </div>
+                <div class="threads-hub-filters">
+                  <button type="button" class="hub-filter-pill active" data-hub-filter="all">전체</button>
+                  <button type="button" class="hub-filter-pill" data-hub-filter="pinned">고정됨</button>
+                  <button type="button" class="hub-filter-pill" data-hub-filter="with_paper">논문 연결됨</button>
+                </div>
+              </div>
+
+              <div id="threadsHubList" class="threads-hub-list"></div>
+            </div>
+
+            <!-- 3. Active Thread Messages (Shown in view-thread) -->
+            <div id="messagesContainer" class="messages-container hidden"></div>
           </div>
 
           <!-- Right Sticky Cards (결과물 & 출처 — Exact match to Frame 1) -->
@@ -365,6 +476,53 @@
             </svg>
             <span>모든 유저 데이터는 외부 모델 학습에 사용되지 않아요.</span>
           </p>
+
+          <!-- Home Draft Below-Composer Quick Entry Cards & Recent Context (Shown only in view-home) -->
+          <div id="homeBelowComposer" class="home-below-composer">
+            <div class="home-entry-grid">
+              <button type="button" id="btnHomeOpenPdf" class="home-entry-card">
+                <span class="home-entry-icon">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11.5 2.8H5.8A1.8 1.8 0 0 0 4 4.6v10.8a1.8 1.8 0 0 0 1.8 1.8h8.4a1.8 1.8 0 0 0 1.8-1.8V7.3l-4.5-4.5Z"/>
+                    <path d="M11.5 2.8v4.5H16M10 13.8V9.5M8.1 11.2 10 9.3l1.9 1.9"/>
+                  </svg>
+                </span>
+                <div class="home-entry-texts">
+                  <strong>로컬 논문 PDF 열기</strong>
+                  <span>수식·폰트 깨짐 없이 원문 첨부 (Ctrl+O)</span>
+                </div>
+              </button>
+
+              <button type="button" id="btnHomeImportArxiv" class="home-entry-card">
+                <span class="home-entry-icon">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8.5 11.5a3.5 3.5 0 0 0 5 0l2.2-2.2a3.5 3.5 0 0 0-5-5L9.5 5.5"/>
+                    <path d="M11.5 8.5a3.5 3.5 0 0 0-5 0l-2.2 2.2a3.5 3.5 0 0 0 5 5l1.2-1.2"/>
+                  </svg>
+                </span>
+                <div class="home-entry-texts">
+                  <strong>arXiv · DOI · 링크 불러오기</strong>
+                  <span>식별자 입력으로 PDF 자동 수집 (Ctrl+U)</span>
+                </div>
+              </button>
+
+              <button type="button" id="btnHomeOpenLibrary" class="home-entry-card">
+                <span class="home-entry-icon">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2.5 5.2c1.8-.8 4.2-.8 6 0v10.5c-1.8-.8-4.2-.8-6 0V5.2Z"/>
+                    <path d="M17.5 5.2c-1.8-.8-4.2-.8-6 0v10.5c1.8-.8 4.2-.8 6 0V5.2Z"/>
+                    <path d="M8.5 5.2c1-.4 2-.4 3 0v10.5c-1-.4-2-.4-3 0"/>
+                  </svg>
+                </span>
+                <div class="home-entry-texts">
+                  <strong>내 논문 도서관에서 시작</strong>
+                  <span id="homeLibrarySubtext">저장된 논문과 하이라이트 열기</span>
+                </div>
+              </button>
+            </div>
+
+            <div id="homeRecentStrip" class="home-recent-strip hidden"></div>
+          </div>
         </div>
       </section>
 
@@ -848,6 +1006,16 @@
                 </select>
               </div>
               <div class="settings-field">
+                <label for="prefStartupView">앱 실행 시 시작 화면</label>
+                <select id="prefStartupView" class="settings-select">
+                  <option value="home">새 스레드 홈 화면 (라이너 기본)</option>
+                  <option value="last_thread">마지막 작업 스레드 이어서 열기</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="settings-grid-2">
+              <div class="settings-field">
                 <label for="prefUserInitial">프로필 아바타 이니셜 (1~2자)</label>
                 <input id="prefUserInitial" type="text" maxlength="2" class="settings-input" value="배" />
               </div>
@@ -896,6 +1064,49 @@
           <div class="modal-footer-btns" style="margin-top:16px; gap:8px;">
             <button type="button" id="btnCancelSettings" class="secondary-btn">닫기</button>
             <button type="button" id="btnSaveSettings" class="primary-olive-btn">저장 및 적용</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Floating Thread Context Popover (Rename / Pin / Delete) -->
+    <div id="threadActionPopover" class="thread-action-popover hidden">
+      <button type="button" class="thread-pop-item" data-thread-act="rename">
+        <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.2 2.3 13.7 4.8 5.4 13.1H2.9v-2.5l8.3-8.3Z"/>
+        </svg>
+        <span>이름 변경</span>
+      </button>
+      <button type="button" class="thread-pop-item" data-thread-act="pin">
+        <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round">
+          <path d="m9.8 2.2 4 4-1.4.5-2.2 2.2.4 2.3-1.1 1.1-2.4-2.4-3.4 3.4M9.8 2.2l-.5 1.4-2.2 2.2-2.3-.4-1.1 1.1 2.4 2.4"/>
+        </svg>
+        <span id="threadPopPinLabel">상단 고정</span>
+      </button>
+      <div class="rail-pop-divider"></div>
+      <button type="button" class="thread-pop-item danger" data-thread-act="delete">
+        <svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 4.5h10M6.2 4.5V3.2a.8.8 0 0 1 .8-.8h2a.8.8 0 0 1 .8.8v1.3M4.5 4.5l.6 8.3a1.2 1.2 0 0 0 1.2 1.1h3.4a1.2 1.2 0 0 0 1.2-1.1l.6-8.3"/>
+        </svg>
+        <span>스레드 삭제</span>
+      </button>
+    </div>
+
+    <!-- Modal: Delete Thread Confirmation -->
+    <div id="deleteThreadModal" class="modal-backdrop hidden">
+      <div class="modal-card small-modal">
+        <div class="modal-header">
+          <h3>스레드를 삭제할까요?</h3>
+          <button id="btnCloseDeleteThreadModal" class="icon-close-btn">✕</button>
+        </div>
+        <div class="modal-body">
+          <p id="deleteThreadDesc" class="delete-thread-desc"></p>
+          <p class="settings-hint" style="margin-top:6px;">
+            대화 내역과 스레드 결과물이 삭제되며, 도서관에 저장된 원본 논문 PDF와 하이라이트는 그대로 유지됩니다.
+          </p>
+          <div class="modal-footer-btns" style="margin-top:16px; gap:8px;">
+            <button type="button" id="btnCancelDeleteThread" class="secondary-btn">취소</button>
+            <button type="button" id="btnConfirmDeleteThread" class="danger-solid-btn">삭제</button>
           </div>
         </div>
       </div>

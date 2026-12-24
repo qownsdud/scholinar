@@ -29,6 +29,7 @@ export class ScholinarStore {
         fast_inline: true,
         auto_think_routing: true,
         auto_index_paper: true,
+        startup_view: "home", // 'home' | 'last_thread'
         user_initial: "배",
       },
     };
@@ -62,11 +63,13 @@ export class ScholinarStore {
           fast_inline: true,
           auto_think_routing: true,
           auto_index_paper: true,
+          startup_view: "home",
           user_initial: "배",
           ...(parsed.settings && typeof parsed.settings === "object" ? parsed.settings : {}),
         },
       };
       this._deduplicateExistingPapers();
+      this._normalizeAndCleanupThreads();
     } catch (err) {
       console.error("[ScholinarStore] Failed to parse store, starting clean:", err);
     }
@@ -133,6 +136,63 @@ export class ScholinarStore {
     }
   }
 
+  _normalizeAndCleanupThreads() {
+    const defaultTitles = new Set(["", "논문 속독", "새 스레드", "새 학술 스레드", "제목 없는 스레드"]);
+    const msgThreadIds = new Set(this.state.messages.map((m) => m.thread_id));
+    const artThreadIds = new Set(this.state.artifacts.map((a) => a.thread_id));
+    let changed = false;
+
+    const kept = [];
+    for (const th of this.state.threads) {
+      if (!Array.isArray(th.paper_ids)) {
+        th.paper_ids = th.active_paper_id ? [th.active_paper_id] : [];
+        changed = true;
+      }
+      if (typeof th.pinned !== "boolean") {
+        th.pinned = false;
+        changed = true;
+      }
+      if (typeof th.pinned_at !== "number") {
+        th.pinned_at = 0;
+        changed = true;
+      }
+      if (typeof th.title_locked !== "boolean") {
+        th.title_locked = false;
+        changed = true;
+      }
+      const trimmedTitle = String(th.title || "").trim();
+      if (!th.title_source) {
+        th.title_source = defaultTitles.has(trimmedTitle) ? "default" : "paper";
+        changed = true;
+      }
+
+      const hasMessages = msgThreadIds.has(th.id);
+      const hasArtifacts = artThreadIds.has(th.id);
+      const hasPapers = Boolean(th.active_paper_id) || th.paper_ids.length > 0;
+      const isPhantomEmpty =
+        !hasMessages &&
+        !hasArtifacts &&
+        !hasPapers &&
+        !th.pinned &&
+        !th.title_locked &&
+        defaultTitles.has(trimmedTitle);
+
+      if (isPhantomEmpty) {
+        changed = true;
+        continue;
+      }
+      kept.push(th);
+    }
+
+    if (kept.length !== this.state.threads.length) {
+      this.state.threads = kept;
+      changed = true;
+    }
+    if (changed) {
+      this._save();
+    }
+  }
+
   getSettings() {
     return { ...this.state.settings };
   }
@@ -152,6 +212,7 @@ export class ScholinarStore {
       "fast_inline",
       "auto_think_routing",
       "auto_index_paper",
+      "startup_view",
       "user_initial",
     ];
     for (const k of allowed) {
@@ -293,14 +354,30 @@ export class ScholinarStore {
       }));
   }
 
-  createThread(title = "논문 속독", activePaperId = null) {
+  createThread(
+    title = "새 스레드",
+    activePaperId = null,
+    { paper_ids = [], title_locked = false, title_source = "default", pinned = false } = {}
+  ) {
     const now = Date.now() / 1000;
     const id = crypto.randomUUID();
+    const mergedPaperIds = [
+      ...new Set([
+        ...(activePaperId ? [activePaperId] : []),
+        ...(Array.isArray(paper_ids) ? paper_ids.filter(Boolean) : []),
+      ]),
+    ];
+    const resolvedActiveId = activePaperId || mergedPaperIds[0] || null;
+    const cleanTitle = String(title || "").trim() || "새 스레드";
     const thread = {
       id,
-      title,
-      active_paper_id: activePaperId,
-      paper_ids: activePaperId ? [activePaperId] : [],
+      title: cleanTitle,
+      title_locked: Boolean(title_locked),
+      title_source: title_locked ? "user" : title_source || "default",
+      pinned: Boolean(pinned),
+      pinned_at: pinned ? now : 0,
+      active_paper_id: resolvedActiveId,
+      paper_ids: mergedPaperIds,
       current_paragraph_idx: -1,
       agy_conversation_id: null,
       created_at: now,
@@ -309,6 +386,17 @@ export class ScholinarStore {
     this.state.threads.unshift(thread);
     this._save();
     return this.getThread(id);
+  }
+
+  _stripPreviewMarkup(text = "") {
+    return String(text || "")
+      .replace(/\[\[([^\[\]]+)\]\]/g, "$1")
+      .replace(/\$\$[\s\S]+?\$\$/g, " [수식] ")
+      .replace(/\$[^$\n]+\$/g, " ")
+      .replace(/\[(?:p\.?\s*)?\d{1,3}\]/gi, "")
+      .replace(/[#*_`>~]+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
   }
 
   getThread(threadId) {
@@ -325,6 +413,9 @@ export class ScholinarStore {
       .filter(Boolean);
     return {
       ...th,
+      pinned: Boolean(th.pinned),
+      title_locked: Boolean(th.title_locked),
+      title_source: th.title_source || "default",
       messages,
       artifacts,
       papers,
@@ -333,31 +424,146 @@ export class ScholinarStore {
 
   listThreads() {
     if (this.state.threads.length === 0) {
-      return [this.createThread("논문 속독")];
+      return [];
     }
-    return [...this.state.threads].sort((a, b) => b.updated_at - a.updated_at);
+
+    const msgCountMap = new Map();
+    const lastMsgMap = new Map();
+    for (const m of this.state.messages) {
+      const tid = m.thread_id;
+      msgCountMap.set(tid, (msgCountMap.get(tid) || 0) + 1);
+      const prev = lastMsgMap.get(tid);
+      if (!prev || (m.created_at || 0) >= (prev.created_at || 0)) {
+        lastMsgMap.set(tid, m);
+      }
+    }
+
+    const artCountMap = new Map();
+    for (const a of this.state.artifacts) {
+      artCountMap.set(a.thread_id, (artCountMap.get(a.thread_id) || 0) + 1);
+    }
+
+    const paperTitleMap = new Map();
+    for (const p of this.state.papers) {
+      paperTitleMap.set(p.id, {
+        id: p.id,
+        title: p.title || p.filename || "논문",
+        filename: p.filename || "",
+      });
+    }
+
+    return [...this.state.threads]
+      .sort((a, b) => {
+        const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
+        if (pinDiff !== 0) return pinDiff;
+        return (b.updated_at || 0) - (a.updated_at || 0);
+      })
+      .map((th) => {
+        const pids = Array.isArray(th.paper_ids) ? th.paper_ids : [];
+        const papersLite = pids
+          .map((id) => paperTitleMap.get(id))
+          .filter(Boolean);
+        const primaryPaper =
+          (th.active_paper_id && paperTitleMap.get(th.active_paper_id)) ||
+          papersLite[0] ||
+          null;
+        const lastMsg = lastMsgMap.get(th.id);
+        return {
+          ...th,
+          pinned: Boolean(th.pinned),
+          title_locked: Boolean(th.title_locked),
+          title_source: th.title_source || "default",
+          message_count: msgCountMap.get(th.id) || 0,
+          artifact_count: artCountMap.get(th.id) || 0,
+          paper_count: papersLite.length,
+          primary_paper_title: primaryPaper?.title || "",
+          papers_lite: papersLite.slice(0, 3),
+          last_message_preview: lastMsg
+            ? this._stripPreviewMarkup(lastMsg.content).slice(0, 110)
+            : "",
+        };
+      });
   }
 
   updateThread(
     threadId,
-    { title, active_paper_id, add_paper_id, current_paragraph_idx } = {}
+    {
+      title,
+      title_locked,
+      title_source,
+      pinned,
+      active_paper_id,
+      add_paper_id,
+      add_paper_ids,
+      remove_paper_id,
+      current_paragraph_idx,
+      touch,
+    } = {}
   ) {
     const th = this.state.threads.find((t) => t.id === threadId);
     if (!th) return null;
-    if (title !== undefined && title !== null) th.title = title;
-    if (active_paper_id !== undefined && active_paper_id !== null) {
-      th.active_paper_id = active_paper_id;
-      if (!th.paper_ids.includes(active_paper_id)) {
+
+    const now = Date.now() / 1000;
+    let contentTouched = false;
+
+    if (title !== undefined && title !== null) {
+      const clean = String(title).trim();
+      if (clean) th.title = clean;
+    }
+    if (typeof title_locked === "boolean") {
+      th.title_locked = title_locked;
+      if (title_locked && !title_source) {
+        th.title_source = "user";
+      }
+    }
+    if (typeof title_source === "string" && title_source) {
+      th.title_source = title_source;
+    }
+    if (typeof pinned === "boolean") {
+      th.pinned = pinned;
+      th.pinned_at = pinned ? now : 0;
+    }
+    if (!Array.isArray(th.paper_ids)) {
+      th.paper_ids = [];
+    }
+    if (active_paper_id !== undefined) {
+      th.active_paper_id = active_paper_id || null;
+      if (active_paper_id && !th.paper_ids.includes(active_paper_id)) {
         th.paper_ids.push(active_paper_id);
       }
+      contentTouched = true;
     }
     if (add_paper_id && !th.paper_ids.includes(add_paper_id)) {
       th.paper_ids.push(add_paper_id);
+      if (!th.active_paper_id) th.active_paper_id = add_paper_id;
+      contentTouched = true;
+    }
+    if (Array.isArray(add_paper_ids)) {
+      for (const pid of add_paper_ids) {
+        if (pid && !th.paper_ids.includes(pid)) {
+          th.paper_ids.push(pid);
+          contentTouched = true;
+        }
+      }
+      if (!th.active_paper_id && th.paper_ids.length > 0) {
+        th.active_paper_id = th.paper_ids[0];
+      }
+    }
+    if (remove_paper_id) {
+      th.paper_ids = th.paper_ids.filter((id) => id !== remove_paper_id);
+      if (th.active_paper_id === remove_paper_id) {
+        th.active_paper_id = th.paper_ids[0] || null;
+      }
+      contentTouched = true;
     }
     if (current_paragraph_idx !== undefined && current_paragraph_idx !== null) {
       th.current_paragraph_idx = current_paragraph_idx;
+      contentTouched = true;
     }
-    th.updated_at = Date.now() / 1000;
+
+    if (touch === true || (touch !== false && contentTouched)) {
+      th.updated_at = now;
+    }
     this._save();
     return this.getThread(threadId);
   }
@@ -449,6 +655,7 @@ export class ScholinarStore {
   }
 
   addArtifact({ thread_id, paper_id = null, kind, title, content }) {
+    const now = Date.now() / 1000;
     const art = {
       id: crypto.randomUUID(),
       thread_id,
@@ -456,9 +663,11 @@ export class ScholinarStore {
       kind,
       title,
       content,
-      created_at: Date.now() / 1000,
+      created_at: now,
     };
     this.state.artifacts.unshift(art);
+    const th = this.state.threads.find((t) => t.id === thread_id);
+    if (th) th.updated_at = now;
     this._save();
     return art;
   }

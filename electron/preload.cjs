@@ -49,4 +49,9 @@ contextBridge.exposeInMainWorld("scholinarDesktop", {
     ipcRenderer.on("desktop:paper-brief-updated", handler);
     return () => ipcRenderer.removeListener("desktop:paper-brief-updated", handler);
   },
+  onThreadUpdated: (callback) => {
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on("desktop:thread-updated", handler);
+    return () => ipcRenderer.removeListener("desktop:thread-updated", handler);
+  },
 });

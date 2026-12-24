@@ -875,3 +875,182 @@ JSON 스키마:
 [내용]:
 ${ctx}`;
 }
+
+// ---------- Thread Naming & General Academic Q&A Helpers ----------
+
+export const DEFAULT_THREAD_TITLES = new Set([
+  "",
+  "논문 속독",
+  "새 스레드",
+  "새 학술 스레드",
+  "제목 없는 스레드",
+]);
+
+export function isDefaultThreadTitle(title = "") {
+  return DEFAULT_THREAD_TITLES.has(String(title || "").trim());
+}
+
+function truncateAtWordBoundary(str = "", maxLen = 46) {
+  const clean = String(str || "").replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  if (lastSpace >= Math.floor(maxLen * 0.58)) {
+    return `${sliced.slice(0, lastSpace).replace(/[,:;.\-–—]+$/, "")}…`;
+  }
+  return `${sliced.replace(/[,:;.\-–—]+$/, "")}…`;
+}
+
+export function formatCleanPaperThreadTitle(paperOrTitle, maxLen = 46) {
+  const raw =
+    typeof paperOrTitle === "string"
+      ? paperOrTitle
+      : paperOrTitle?.title || paperOrTitle?.filename || "";
+  const cleaned = String(raw || "")
+    .replace(/\.pdf$/i, "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "새 스레드";
+  return truncateAtWordBoundary(cleaned, maxLen);
+}
+
+function extractShortPaperTag(paper) {
+  const raw = String(paper?.title || paper?.filename || "")
+    .replace(/\.pdf$/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!raw) return "";
+  const colonIdx = raw.indexOf(":");
+  if (colonIdx >= 2 && colonIdx <= 18) {
+    return raw.slice(0, colonIdx).trim();
+  }
+  return truncateAtWordBoundary(raw, 22);
+}
+
+const SKILL_TITLE_SUFFIX = {
+  quick_summary: "1분 핵심 요약",
+  study_kickoff: "독해 브리핑",
+  paragraph_start: "문단별 정독",
+  paragraph_next: "문단별 정독",
+  paragraph_prev: "문단별 정독",
+  paragraph_jump: "문단별 정독",
+  peer_review: "원고 피어 리뷰",
+  citation_verify: "인용 및 수치 검증",
+  add_citation: "참고문헌 · 인용 생성",
+  math_explain: "핵심 수식 해부",
+};
+
+export function buildInstantThreadTitle({ message = "", skill = "auto", paper = null } = {}) {
+  const paperTag = paper ? extractShortPaperTag(paper) : "";
+  const skillSuffix = SKILL_TITLE_SUFFIX[skill];
+
+  if (skillSuffix) {
+    return paperTag ? `${paperTag} · ${skillSuffix}` : skillSuffix;
+  }
+
+  let cleanedMsg = String(message || "")
+    .replace(/https?:\/\/\S+/gi, (u) => {
+      const mAx = u.match(/(\d{4}\.\d{4,5}(?:v\d+)?)/);
+      return mAx ? `arXiv:${mAx[1]}` : "";
+    })
+    .replace(/^\/[a-z\-가-힣]+\s*/i, "")
+    .replace(/[\r\n]+/g, " ")
+    .replace(/["'`#*_\[\]]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  cleanedMsg = cleanedMsg
+    .replace(
+      /\s*(?:에\s*대해(?:서)?\s*)?(?:자세히\s*|쉽게\s*|간단히\s*|빠르게\s*)?(?:설명해\s*줘|정리해\s*줘|알려\s*줘|분석해\s*줘|요약해\s*줘|비교해\s*줘|풀어\s*줘|부탁해(?:요)?|해\s*줘|해\s*주세요|알려\s*주세요|설명해\s*주세요)[.?!]*$/i,
+      ""
+    )
+    .replace(/([가-힣A-Za-z0-9)])(?:을|를)$/, "$1")
+    .replace(/[?!.]+$/, "")
+    .trim();
+
+  if (!cleanedMsg) {
+    return paper ? formatCleanPaperThreadTitle(paper, 44) : "새 학술 스레드";
+  }
+
+  if (
+    paperTag &&
+    cleanedMsg.length <= 24 &&
+    !cleanedMsg.toLowerCase().includes(paperTag.toLowerCase())
+  ) {
+    return truncateAtWordBoundary(`${paperTag} · ${cleanedMsg}`, 42);
+  }
+
+  return truncateAtWordBoundary(cleanedMsg, 38);
+}
+
+export function buildThreadTitlePrompt({
+  userMsg = "",
+  assistantBody = "",
+  paperTitle = "",
+  skill = "qa",
+} = {}) {
+  const answerSnippet = String(assistantBody || "")
+    .replace(/\[\[([^\[\]]+)\]\]/g, "$1")
+    .replace(/\$\$[\s\S]+?\$\$/g, " ")
+    .replace(/[#*`>]+/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 500);
+
+  return `도구를 절대 호출하지 말고, 아래 학술 리서치 대화의 핵심 주제를 나타내는 **라이너(Liner) 스타일 스레드 제목 한 줄**만 출력하세요.
+
+[규칙]
+- 따옴표, 마침표, 마크다운 기호(\`#\`, \`*\`, \`[]\`), \`제목:\` 접두어 없이 **순수 제목 텍스트 한 줄(12~26자 내외)**만 출력하세요.
+- 서술형 문장("~에 대한 설명입니다", "~알아보기") 대신 명사구 중심 학술 제목으로 압축하세요.
+- 특정 논문을 다루는 경우 약칭/핵심 모델명과 질문 주제를 결합하세요 (예: \`POIL 안정 동적 시스템 원샷 모방학습\`, \`POIL 리아푸노프 안정성 수식 해부\`, \`Diffusion Policy vs 동적 시스템 제어\`).
+
+${paperTitle ? `[연결 논문]: ${paperTitle}\n` : ""}[작업 유형]: ${skill}
+[사용자 첫 질문]: ${String(userMsg || "").slice(0, 260)}
+[답변 요약]: ${answerSnippet}`;
+}
+
+export function sanitizeGeneratedThreadTitle(raw = "") {
+  let s = String(raw || "")
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .find(Boolean) || "";
+
+  s = s
+    .replace(/^```[\w]*\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .replace(/^(?:제목|스레드\s*제목|Title)\s*[:：\-]\s*/i, "")
+    .replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g, "")
+    .replace(/\[\[([^\[\]]+)\]\]/g, "$1")
+    .replace(/[#*_`~]+/g, "")
+    .replace(/[.。!?]+$/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  if (s.length < 3) return "";
+  if (s.length > 44) {
+    s = truncateAtWordBoundary(s, 42);
+  }
+  return s;
+}
+
+export function buildGeneralResearchQaPrompt(history = [], userMsg = "", settings = {}) {
+  const histBlock = (history || [])
+    .slice(-6)
+    .map((m) => `${m.role === "user" ? "사용자" : "AI"}: ${(m.content || "").slice(0, 800)}`)
+    .join("\n");
+
+  return `너는 학술 연구·수식·아키텍처·실험 설계를 해체하고 검증하는 시니어 리서치 엔진 **Liner AI**다. 스스로를 제미나이나 비서로 지칭하지 않으며 아래 원칙을 준수한다:
+
+1. **도구 호출 금지**: 어떤 도구도 호출하지 말고 즉시 학술적·공학적으로 정밀한 답변을 출력하세요.
+2. **건조한 애널리스트 어조 & 명제 선행(Claim-First)**:
+   - 인사말, 공감, 서론 메타 발언을 제거하고 첫 문장부터 핵심 판단 명제로 진입하세요.
+   - ${buildLangAndDepthDirective(settings)}
+3. **Scholinar UI 프로토콜**:
+   - 본문 중 심화 탐색 가치가 높은 핵심 학술 용어·기법(3~6개)은 이중 대괄호 \`[[용어]]\`로 감싸세요(단, 마크다운 제목 \`#\` 줄이나 수식 내부에는 절대 넣지 마세요).
+   - 인라인 수식은 \`$...$\`, 독립 수식은 위아래 빈 줄을 둔 \`$$...$$\`로 정확히 표기하세요. 현재 첨부된 PDF가 없으므로 임의의 페이지 번호 \`[1]\`은 표기하지 마세요.
+   - 답변 맨 마지막에 단독 줄 \`---FOLLOWUPS---\`를 출력한 뒤, 후속 심화 질문 3개를 \`- \` 목록으로 작성하세요(각 질문 내 핵심 개념어 1~2개는 \`[[키워드]]\`로 감싸기).
+
+${histBlock ? `[이전 대화 맥락]\n${histBlock}\n\n` : ""}[사용자 연구 질문]
+${userMsg}`;
+}

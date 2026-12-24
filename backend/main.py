@@ -1,3 +1,4 @@
+import asyncio
 import json
 import mimetypes
 import re
@@ -87,15 +88,25 @@ class ImportPaperRequest(BaseModel):
 
 
 class CreateThreadRequest(BaseModel):
-    title: str = "논문 속독"
+    title: str = "새 스레드"
     active_paper_id: Optional[str] = None
+    paper_ids: Optional[List[str]] = None
+    title_locked: bool = False
+    title_source: str = "default"
+    pinned: bool = False
 
 
 class UpdateThreadRequest(BaseModel):
     title: Optional[str] = None
+    title_locked: Optional[bool] = None
+    title_source: Optional[str] = None
+    pinned: Optional[bool] = None
     active_paper_id: Optional[str] = None
     add_paper_id: Optional[str] = None
+    add_paper_ids: Optional[List[str]] = None
+    remove_paper_id: Optional[str] = None
     current_paragraph_idx: Optional[int] = None
+    touch: Optional[bool] = None
 
 
 class ChatStreamRequest(BaseModel):
@@ -358,16 +369,22 @@ async def api_remove_annotation(ann_id: str) -> Dict[str, bool]:
 
 @app.get("/api/threads")
 async def api_list_threads() -> List[Dict[str, Any]]:
-    threads = list_threads()
-    if not threads:
-        created = create_thread(title="논문 속독")
-        return [created]
-    return threads
+    return [
+        {**t, "is_streaming": t["id"] in _ACTIVE_WEB_STREAM_STOPS}
+        for t in list_threads()
+    ]
 
 
 @app.post("/api/threads")
 async def api_create_thread(req: CreateThreadRequest) -> Dict[str, Any]:
-    return create_thread(title=req.title, active_paper_id=req.active_paper_id)
+    return create_thread(
+        title=req.title,
+        active_paper_id=req.active_paper_id,
+        paper_ids=req.paper_ids,
+        title_locked=req.title_locked,
+        title_source=req.title_source,
+        pinned=req.pinned,
+    )
 
 
 @app.get("/api/threads/{thread_id}")
@@ -375,6 +392,7 @@ async def api_get_thread(thread_id: str) -> Dict[str, Any]:
     th = get_thread(thread_id)
     if not th:
         raise HTTPException(status_code=404, detail="스레드를 찾을 수 없습니다.")
+    th["is_streaming"] = thread_id in _ACTIVE_WEB_STREAM_STOPS
     return th
 
 
@@ -383,9 +401,15 @@ async def api_patch_thread(thread_id: str, req: UpdateThreadRequest) -> Dict[str
     th = update_thread(
         thread_id,
         title=req.title,
+        title_locked=req.title_locked,
+        title_source=req.title_source,
+        pinned=req.pinned,
         active_paper_id=req.active_paper_id,
         add_paper_id=req.add_paper_id,
+        add_paper_ids=req.add_paper_ids,
+        remove_paper_id=req.remove_paper_id,
         current_paragraph_idx=req.current_paragraph_idx,
+        touch=req.touch,
     )
     if not th:
         raise HTTPException(status_code=404, detail="스레드를 찾을 수 없습니다.")
@@ -394,8 +418,23 @@ async def api_patch_thread(thread_id: str, req: UpdateThreadRequest) -> Dict[str
 
 @app.delete("/api/threads/{thread_id}")
 async def api_delete_thread(thread_id: str) -> Dict[str, bool]:
+    ev = _ACTIVE_WEB_STREAM_STOPS.pop(thread_id, None)
+    if ev is not None:
+        ev.set()
     delete_thread(thread_id)
     return {"ok": True}
+
+
+_ACTIVE_WEB_STREAM_STOPS: Dict[str, Any] = {}
+
+
+@app.post("/api/threads/{thread_id}/chat/stop")
+async def api_stop_thread_chat(thread_id: str) -> Dict[str, bool]:
+    ev = _ACTIVE_WEB_STREAM_STOPS.get(thread_id)
+    if ev is not None:
+        ev.set()
+        return {"ok": True, "stopped": True}
+    return {"ok": True, "stopped": False}
 
 
 @app.post("/api/threads/{thread_id}/artifacts/document")
@@ -625,22 +664,36 @@ async def api_chat_stream(thread_id: str, req: ChatStreamRequest):
         thinking_acc = ""
         elapsed = 0.0
 
-        resolved_model = _resolve_req_model(req.model, req.model_family, req.think_level)
-        async for ev in stream_antigravity_gemini(prompt, model=resolved_model, effort=req.effort):
-            if ev["type"] == "thinking_delta":
-                thinking_acc += ev["text"]
-                yield sse_pack(ev)
-            elif ev["type"] in ("reasoning_start", "reasoning_done", "delta"):
-                yield sse_pack(ev)
-            elif ev["type"] == "error":
-                yield sse_pack(ev)
-                return
-            elif ev["type"] == "done":
-                final_body = ev["body"]
-                final_followups = ev["followups"]
-                elapsed = ev["elapsed"]
-                assistant_meta["elapsed"] = elapsed
-                assistant_meta["thinking_tokens"] = ev.get("thinking_tokens", 0)
+        stop_ev = asyncio.Event()
+        _ACTIVE_WEB_STREAM_STOPS[thread_id] = stop_ev
+        try:
+            resolved_model = _resolve_req_model(req.model, req.model_family, req.think_level)
+            async for ev in stream_antigravity_gemini(prompt, model=resolved_model, effort=req.effort):
+                if stop_ev.is_set():
+                    saved_partial = None
+                    if job_partial := final_body or "":
+                        pass
+                    yield sse_pack({"type": "aborted", "message": saved_partial})
+                    return
+                if ev["type"] == "thinking_delta":
+                    thinking_acc += ev["text"]
+                    yield sse_pack(ev)
+                elif ev["type"] in ("reasoning_start", "reasoning_done", "delta"):
+                    if ev["type"] == "delta":
+                        final_body += ev["text"]
+                    yield sse_pack(ev)
+                elif ev["type"] == "error":
+                    yield sse_pack(ev)
+                    return
+                elif ev["type"] == "done":
+                    final_body = ev["body"]
+                    final_followups = ev["followups"]
+                    elapsed = ev["elapsed"]
+                    assistant_meta["elapsed"] = elapsed
+                    assistant_meta["thinking_tokens"] = ev.get("thinking_tokens", 0)
+        finally:
+            if _ACTIVE_WEB_STREAM_STOPS.get(thread_id) is stop_ev:
+                _ACTIVE_WEB_STREAM_STOPS.pop(thread_id, None)
 
         # Extract unique cited page numbers [1], [2]...
         cited_pages = sorted(

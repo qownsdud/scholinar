@@ -24,14 +24,23 @@ const state = {
     xhigh: "XHigh (최대)",
   },
   modalProviderTab: "agy",
+  activeView: "home", // 'home' | 'thread' | 'threads_hub'
   threads: [],
   currentThread: null,
+  draftPapers: [],
+  sidebarSearchQuery: "",
+  hubSearchQuery: "",
+  hubFilter: "all", // 'all' | 'pinned' | 'with_paper'
+  activeThreadMenuCtx: null,
+  pendingDeleteThreadId: null,
   libraryPapers: [],
   quotedSelection: "",
   quotedPage: null,
   pendingCommentSelection: null,
   selectedHighlightColor: "#fff176",
-  chatAbortController: null,
+  activeStreams: new Map(), // threadId -> ThreadStreamSession
+  serverStreamingThreadIds: new Set(), // threadIds reported as is_streaming by backend
+  threadLoadSeq: 0,
   termAbortController: null,
   activeArtifactForDownload: null,
 };
@@ -48,13 +57,37 @@ function escapeHtml(str) {
 const linerSidebar = document.getElementById("linerSidebar");
 const railMorePopover = document.getElementById("railMorePopover");
 const workspaceSplit = document.getElementById("workspaceSplit");
+const chatPane = document.getElementById("chatPane");
 const pdfPane = document.getElementById("pdfPane");
 const splitResizer = document.getElementById("splitResizer");
+const homeHeroSection = document.getElementById("homeHeroSection");
+const homeBelowComposer = document.getElementById("homeBelowComposer");
+const homeRecentStrip = document.getElementById("homeRecentStrip");
+const homeLibrarySubtext = document.getElementById("homeLibrarySubtext");
+const threadsHubSection = document.getElementById("threadsHubSection");
+const threadsHubList = document.getElementById("threadsHubList");
 const messagesContainer = document.getElementById("messagesContainer");
 const chatScrollArea = document.getElementById("chatScrollArea");
 const chatInput = document.getElementById("chatInput");
 const composerContextBar = document.getElementById("composerContextBar");
+const threadTitleWrap = document.getElementById("threadTitleWrap");
 const threadTitleEl = document.getElementById("threadTitleEl");
+const headerThreadGroup = document.getElementById("headerThreadGroup");
+const headerThreadIcon = document.getElementById("headerThreadIcon");
+const btnHeaderPinBadge = document.getElementById("btnHeaderPinBadge");
+const headerHubGroup = document.getElementById("headerHubGroup");
+const headerHubCountBadge = document.getElementById("headerHubCountBadge");
+const headerHomeGroup = document.getElementById("headerHomeGroup");
+const btnHeaderBackHome = document.getElementById("btnHeaderBackHome");
+const sidebarThreadCountBadge = document.getElementById("sidebarThreadCountBadge");
+const sidebarThreadSearchInput = document.getElementById("sidebarThreadSearchInput");
+const btnClearSidebarSearch = document.getElementById("btnClearSidebarSearch");
+const hubThreadSearchInput = document.getElementById("hubThreadSearchInput");
+const btnClearHubSearch = document.getElementById("btnClearHubSearch");
+const threadActionPopover = document.getElementById("threadActionPopover");
+const threadPopPinLabel = document.getElementById("threadPopPinLabel");
+const deleteThreadModal = document.getElementById("deleteThreadModal");
+const deleteThreadDesc = document.getElementById("deleteThreadDesc");
 const modelSelect = document.getElementById("modelSelect");
 const thinkSelect = document.getElementById("thinkSelect");
 const authStatusDot = document.getElementById("authStatusDot");
@@ -177,12 +210,188 @@ const pdfReader = new ScholinarPdfReader({
     think_level: state.thinkLevel,
   }),
   onAllTabsClosed: () => {
-    btnOpenLibrary?.classList.remove("has-active-paper");
-    if (chatInput) {
-      chatInput.placeholder = "작성할 논문의 주제를 설명해 주세요";
-    }
+    syncComposerPaperUiState();
   },
 });
+
+const DEFAULT_THREAD_TITLE_SET = new Set([
+  "",
+  "논문 속독",
+  "새 스레드",
+  "새 학술 스레드",
+  "제목 없는 스레드",
+]);
+
+function isDefaultThreadTitleClient(title = "") {
+  return DEFAULT_THREAD_TITLE_SET.has(String(title || "").trim());
+}
+
+function formatCleanPaperTitleForThread(paperOrTitle, maxLen = 46) {
+  const raw =
+    typeof paperOrTitle === "string"
+      ? paperOrTitle
+      : paperOrTitle?.title || paperOrTitle?.filename || "";
+  const clean = String(raw || "")
+    .replace(/\.pdf$/i, "")
+    .replace(/_/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!clean) return "새 스레드";
+  if (clean.length <= maxLen) return clean;
+  const sliced = clean.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  if (lastSpace >= Math.floor(maxLen * 0.58)) {
+    return `${sliced.slice(0, lastSpace).replace(/[,:;.\-–—]+$/, "")}…`;
+  }
+  return `${sliced.replace(/[,:;.\-–—]+$/, "")}…`;
+}
+
+function formatRelativeTimeKo(unixSec) {
+  const tsMs = Number(unixSec || 0) * 1000;
+  if (!tsMs || isNaN(tsMs)) return "";
+  const now = Date.now();
+  const diffSec = Math.max(0, Math.floor((now - tsMs) / 1000));
+  if (diffSec < 60) return "방금 전";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}분 전`;
+
+  const nowDate = new Date(now);
+  const todayStart = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate()
+  ).getTime();
+  const yesterdayStart = todayStart - 86400 * 1000;
+
+  if (tsMs >= todayStart) {
+    return `${Math.max(1, Math.floor(diffSec / 3600))}시간 전`;
+  }
+  if (tsMs >= yesterdayStart) {
+    return "어제";
+  }
+  const days = Math.floor((todayStart - tsMs) / (86400 * 1000)) + 1;
+  if (days < 7) return `${days}일 전`;
+
+  const dt = new Date(tsMs);
+  const m = dt.getMonth() + 1;
+  const d = dt.getDate();
+  if (dt.getFullYear() === nowDate.getFullYear()) {
+    return `${m}월 ${d}일`;
+  }
+  return `${dt.getFullYear()}.${String(m).padStart(2, "0")}.${String(d).padStart(2, "0")}`;
+}
+
+function groupThreadsByDateAndPin(threads = []) {
+  const nowDate = new Date();
+  const todayStart = new Date(
+    nowDate.getFullYear(),
+    nowDate.getMonth(),
+    nowDate.getDate()
+  ).getTime();
+  const yesterdayStart = todayStart - 86400 * 1000;
+  const sevenDaysStart = todayStart - 6 * 86400 * 1000;
+  const thirtyDaysStart = todayStart - 29 * 86400 * 1000;
+
+  const buckets = {
+    pinned: { key: "pinned", label: "고정됨", items: [] },
+    today: { key: "today", label: "오늘", items: [] },
+    yesterday: { key: "yesterday", label: "어제", items: [] },
+    week: { key: "week", label: "지난 7일", items: [] },
+    month: { key: "month", label: "지난 30일", items: [] },
+    older: { key: "older", label: "이전", items: [] },
+  };
+
+  for (const th of threads) {
+    if (th.pinned) {
+      buckets.pinned.items.push(th);
+      continue;
+    }
+    const tsMs = Number(th.updated_at || th.created_at || 0) * 1000;
+    if (tsMs >= todayStart) buckets.today.items.push(th);
+    else if (tsMs >= yesterdayStart) buckets.yesterday.items.push(th);
+    else if (tsMs >= sevenDaysStart) buckets.week.items.push(th);
+    else if (tsMs >= thirtyDaysStart) buckets.month.items.push(th);
+    else buckets.older.items.push(th);
+  }
+
+  return Object.values(buckets).filter((b) => b.items.length > 0);
+}
+
+function filterThreadsByQuery(threads = [], query = "", mode = "all") {
+  const q = String(query || "").trim().toLowerCase();
+  return threads.filter((th) => {
+    if (mode === "pinned" && !th.pinned) return false;
+    if (
+      mode === "with_paper" &&
+      !th.active_paper_id &&
+      !(Number(th.paper_count) > 0) &&
+      !(Array.isArray(th.paper_ids) && th.paper_ids.length > 0)
+    ) {
+      return false;
+    }
+    if (!q) return true;
+    const hay = [
+      th.title || "",
+      th.primary_paper_title || "",
+      th.last_message_preview || "",
+      ...(Array.isArray(th.papers_lite) ? th.papers_lite.map((p) => p.title || "") : []),
+    ]
+      .join(" ")
+      .toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function syncComposerPaperUiState() {
+  const hasPaper =
+    state.activeView === "home"
+      ? state.draftPapers.length > 0
+      : Boolean(
+          state.currentThread?.active_paper_id ||
+            (state.currentThread?.papers && state.currentThread.papers.length > 0) ||
+            pdfReader.activePaperId
+        );
+
+  btnOpenLibrary?.classList.toggle("has-active-paper", hasPaper);
+  if (!chatInput) return;
+  if (state.activeView === "home") {
+    chatInput.placeholder = hasPaper
+      ? "첨부한 논문에 대해 질문하거나 위쪽 학술 스킬을 선택해 보세요"
+      : "연구 주제를 질문하거나 arXiv 번호 · DOI · PDF 링크를 입력하세요";
+  } else {
+    chatInput.placeholder = hasPaper
+      ? "논문에 대해 질문하거나 추가 분석 주제를 입력해 주세요"
+      : "연구 주제를 질문하거나 논문 PDF를 첨부해 주세요";
+  }
+}
+
+function syncThreadCountBadges() {
+  const count = state.threads.length;
+  if (sidebarThreadCountBadge) {
+    sidebarThreadCountBadge.textContent = String(count);
+    sidebarThreadCountBadge.classList.toggle("hidden", count === 0);
+  }
+  if (headerHubCountBadge) {
+    headerHubCountBadge.textContent = String(count);
+  }
+}
+
+async function refreshThreadsListFromServer() {
+  try {
+    const resp = await fetch("/api/threads");
+    if (resp.ok) {
+      state.threads = await resp.json();
+      const nextServerStreaming = new Set();
+      for (const th of state.threads) {
+        if (th.is_streaming) {
+          nextServerStreaming.add(th.id);
+        }
+      }
+      state.serverStreamingThreadIds = nextServerStreaming;
+      syncThreadCountBadges();
+      syncComposerStreamButtons();
+    }
+  } catch {}
+}
 
 function updateParagraphNavPills(idx, total = 0) {
   const nIdx = Number(idx);
@@ -272,10 +481,17 @@ async function bootstrap() {
     }
     if (threadsResp.ok) {
       state.threads = await threadsResp.json();
+      state.serverStreamingThreadIds = new Set(
+        state.threads.filter((t) => t.is_streaming).map((t) => t.id)
+      );
     }
+    syncThreadCountBadges();
 
-    if (state.threads.length > 0) {
+    const startupPref = state.engineStatus?.settings?.startup_view || "home";
+    if (startupPref === "last_thread" && state.threads.length > 0) {
       await loadThread(state.threads[0].id);
+    } else {
+      await enterHomeDraftView();
     }
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`);
@@ -435,6 +651,7 @@ function toggleSidebar(forceExpand = null) {
     forceExpand !== null ? !forceExpand : !linerSidebar.classList.contains("collapsed");
   linerSidebar.classList.toggle("collapsed", shouldCollapse);
   railMorePopover?.classList.add("hidden");
+  closeThreadActionPopover();
   setTimeout(() => {
     if (pdfReader.zoomSelect.value === "page-width" && pdfReader.currentPdfDoc) {
       pdfReader.pdfViewer.currentScaleValue = "page-width";
@@ -444,16 +661,30 @@ function toggleSidebar(forceExpand = null) {
 
 document.getElementById("btnBrandToggle")?.addEventListener("click", () => toggleSidebar());
 document.getElementById("btnCollapseSidebar")?.addEventListener("click", () => toggleSidebar(false));
-document.getElementById("btnHeaderHistory")?.addEventListener("click", () => toggleSidebar());
+document.getElementById("btnExpandSidebarHeader")?.addEventListener("click", () => toggleSidebar(true));
+btnHeaderBackHome?.addEventListener("click", () => enterHomeDraftView());
+
+document.getElementById("navThreadsBtn")?.addEventListener("click", () => {
+  enterThreadsHubView();
+});
 
 document.getElementById("navSkillsBtn")?.addEventListener("click", (e) => {
   e.stopPropagation();
+  if (state.activeView === "threads_hub") {
+    enterHomeDraftView().then(() => {
+      document.getElementById("skillsDropdown")?.classList.remove("hidden");
+      chatInput?.focus();
+    });
+    return;
+  }
   document.getElementById("skillsDropdown")?.classList.remove("hidden");
   chatInput?.focus();
 });
 
 document.getElementById("btnOpenSettingsRail")?.addEventListener("click", (e) => {
   e.stopPropagation();
+  closeThreadActionPopover();
+  document.getElementById("skillsDropdown")?.classList.add("hidden");
   railMorePopover?.classList.toggle("hidden");
 });
 
@@ -478,14 +709,444 @@ document.addEventListener("click", (e) => {
   }
 });
 
-// ---------- Thread Management ----------
-async function loadThread(threadId) {
+// ---------- View Switching & Liner Thread Lifecycle ----------
+
+function setActiveViewLayout(viewName) {
+  state.activeView = viewName;
+  closeThreadActionPopover();
+
+  chatPane?.classList.toggle("view-home", viewName === "home");
+  chatPane?.classList.toggle("view-thread", viewName === "thread");
+  chatPane?.classList.toggle("view-threads-hub", viewName === "threads_hub");
+
+  homeHeroSection?.classList.toggle("hidden", viewName !== "home");
+  homeBelowComposer?.classList.toggle("hidden", viewName !== "home");
+  threadsHubSection?.classList.toggle("hidden", viewName !== "threads_hub");
+  messagesContainer?.classList.toggle("hidden", viewName !== "thread");
+  threadSideCards?.classList.toggle("hidden", viewName !== "thread");
+  if (viewName !== "thread") {
+    threadSideCards?.classList.remove("floating-open");
+  }
+
+  btnHeaderBackHome?.classList.toggle("hidden", viewName === "home");
+  headerHomeGroup?.classList.toggle("hidden", viewName !== "home");
+  headerThreadGroup?.classList.toggle("hidden", viewName !== "thread");
+  headerHubGroup?.classList.toggle("hidden", viewName !== "threads_hub");
+
+  document
+    .getElementById("navThreadsBtn")
+    ?.classList.toggle("active", viewName === "threads_hub");
+}
+
+function isThreadStreaming(threadId) {
+  if (!threadId) return false;
+  return (
+    state.activeStreams.has(threadId) ||
+    state.serverStreamingThreadIds.has(threadId)
+  );
+}
+
+function syncComposerStreamButtons() {
+  const viewingTid = state.activeView === "thread" ? state.currentThread?.id : null;
+  const streamingHere = isThreadStreaming(viewingTid);
+  btnStopStream?.classList.toggle("hidden", !streamingHere);
+  btnSendChat?.classList.toggle("hidden", streamingHere);
+}
+
+function abortTermStream() {
+  if (state.termAbortController) {
+    state.termAbortController.abort();
+    state.termAbortController = null;
+  }
+}
+
+async function stopThreadStream(threadId, { silent = false } = {}) {
+  if (!threadId) return;
+  const session = state.activeStreams.get(threadId);
+  if (session) {
+    session.explicitlyStopped = true;
+  }
+  try {
+    await fetch(`/api/threads/${threadId}/chat/stop`, { method: "POST" });
+  } catch {}
+  if (session) {
+    setTimeout(() => {
+      if (state.activeStreams.get(threadId) === session) {
+        session.abortController.abort();
+      }
+    }, 260);
+  }
+  state.serverStreamingThreadIds.delete(threadId);
+  syncComposerStreamButtons();
+  renderThreadHistoryList();
+  if (state.activeView === "threads_hub") renderThreadsHub();
+  if (state.activeView === "home") renderHomeViewExtras();
+  if (!silent && state.currentThread?.id === threadId) {
+    showToast("생성을 중지했습니다.");
+  }
+}
+
+function syncHeaderThreadDisplay(th, { forceClearInput = false } = {}) {
+  if (!th) return;
+  if (threadTitleEl) {
+    const activeInput = threadTitleWrap?.querySelector("input");
+    if (forceClearInput && activeInput) {
+      activeInput.remove();
+    }
+    if (!threadTitleWrap?.querySelector("input")) {
+      threadTitleEl.textContent = th.title || "새 스레드";
+    }
+  }
+  const isPinned = Boolean(th.pinned);
+  btnHeaderPinBadge?.classList.toggle("hidden", !isPinned);
+  headerThreadIcon?.classList.toggle("hidden", isPinned);
+}
+
+async function enterHomeDraftView({ keepDraftPapers = false } = {}) {
+  state.threadLoadSeq++;
+  abortTermStream();
+  if (threadTitleWrap?.querySelector("input") && threadTitleEl) {
+    threadTitleEl.textContent = "새 스레드";
+  }
+
+  state.currentThread = null;
+  if (!keepDraftPapers) {
+    state.draftPapers = [];
+  }
+  state.quotedSelection = "";
+  state.quotedPage = null;
+  termDrawer?.classList.add("hidden");
+  await pdfReader.resetAndClose({ silent: true });
+
+  setActiveViewLayout("home");
+  syncComposerStreamButtons();
+  updateParagraphNavPills(-1, 0);
+  syncComposerPaperUiState();
+  renderComposerContextBar();
+  renderHomeViewExtras();
+  renderThreadHistoryList();
+
+  if (chatPane) chatPane.scrollTop = 0;
+  chatInput?.focus();
+}
+
+function renderHomeViewExtras() {
+  if (homeLibrarySubtext) {
+    const n = state.libraryPapers.length;
+    homeLibrarySubtext.textContent =
+      n > 0 ? `저장된 논문 PDF ${n}편 바로 선택` : "저장된 논문과 하이라이트 열기";
+  }
+  if (!homeRecentStrip) return;
+
+  const recentThreads = state.threads.slice(0, 3);
+  if (recentThreads.length > 0) {
+    homeRecentStrip.classList.remove("hidden");
+    homeRecentStrip.innerHTML = `
+      <div class="home-recent-header">
+        <span>최근 학술 스레드</span>
+        <button type="button" class="home-recent-link" id="btnHomeSeeAllThreads">전체 보기 →</button>
+      </div>
+      <div class="home-recent-chips">
+        ${recentThreads
+          .map((th) => {
+            const streaming = isThreadStreaming(th.id);
+            return `
+          <button type="button" class="home-recent-chip ${streaming ? "is-streaming" : ""}" data-home-thread="${escapeHtml(th.id)}">
+            ${
+              streaming
+                ? `<span class="thread-stream-dot" title="AI 답변 생성 중"></span>`
+                : th.paper_count > 0 || th.active_paper_id
+                ? `<span class="pdf-badge-icon">PDF</span>`
+                : `<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.8 3.8h10.4a.8.8 0 0 1 .8.8v6.4a.8.8 0 0 1-.8.8H5.6L2.8 14V4.6a.8.8 0 0 1 .8-.8Z"/></svg>`
+            }
+            <span class="truncate-text">${escapeHtml(th.title || "새 스레드")}</span>
+            <span class="home-recent-time">${
+              streaming ? "생성 중..." : escapeHtml(formatRelativeTimeKo(th.updated_at))
+            }</span>
+          </button>
+        `;
+          })
+          .join("")}
+      </div>
+    `;
+    homeRecentStrip.querySelector("#btnHomeSeeAllThreads")?.addEventListener("click", () => {
+      enterThreadsHubView();
+    });
+    homeRecentStrip.querySelectorAll("[data-home-thread]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tid = btn.getAttribute("data-home-thread");
+        if (tid) loadThread(tid);
+      });
+    });
+    return;
+  }
+
+  const samplePapers = state.libraryPapers.slice(0, 2);
+  if (samplePapers.length > 0) {
+    homeRecentStrip.classList.remove("hidden");
+    homeRecentStrip.innerHTML = `
+      <div class="home-recent-header">
+        <span>도서관 논문으로 바로 시작</span>
+      </div>
+      <div class="home-recent-chips">
+        ${samplePapers
+          .map(
+            (p) => `
+          <button type="button" class="home-recent-chip" data-home-paper="${escapeHtml(p.id)}">
+            <span class="pdf-badge-icon">PDF</span>
+            <span class="truncate-text">${escapeHtml(p.title || p.filename)}</span>
+            <span class="home-recent-time">1분 요약 →</span>
+          </button>
+        `
+          )
+          .join("")}
+      </div>
+    `;
+    homeRecentStrip.querySelectorAll("[data-home-paper]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.getAttribute("data-home-paper");
+        const paper = state.libraryPapers.find((x) => x.id === pid);
+        if (!paper) return;
+        if (!state.draftPapers.some((x) => x.id === paper.id)) {
+          state.draftPapers.push(paper);
+        }
+        await sendChatMessage({
+          message: "매우 빠르게 읽는 것을 도와줘",
+          skill: "quick_summary",
+          paperId: paper.id,
+        });
+      });
+    });
+    return;
+  }
+
+  homeRecentStrip.classList.add("hidden");
+  homeRecentStrip.innerHTML = "";
+}
+
+async function enterThreadsHubView() {
+  state.threadLoadSeq++;
+  abortTermStream();
+  state.quotedSelection = "";
+  state.quotedPage = null;
+  termDrawer?.classList.add("hidden");
+  await pdfReader.resetAndClose({ silent: true });
+
+  state.currentThread = null;
+  setActiveViewLayout("threads_hub");
+  syncComposerStreamButtons();
+  renderComposerContextBar();
+  await refreshThreadsListFromServer();
+  renderThreadsHub();
+  renderThreadHistoryList();
+  if (chatScrollArea) chatScrollArea.scrollTop = 0;
+}
+
+function renderThreadsHub() {
+  if (!threadsHubList) return;
+  syncThreadCountBadges();
+
+  const activeHubInput = threadsHubList.querySelector(".thread-inline-rename-input");
+  if (activeHubInput && document.activeElement === activeHubInput) {
+    activeHubInput.addEventListener("blur", () => renderThreadsHub(), { once: true });
+    return;
+  }
+
+  const filtered = filterThreadsByQuery(
+    state.threads,
+    state.hubSearchQuery,
+    state.hubFilter
+  );
+
+  if (state.threads.length === 0) {
+    threadsHubList.innerHTML = `
+      <div class="hub-empty-box">
+        <p style="margin:0 0 12px;font-weight:600;color:var(--text-secondary);">아직 생성된 학술 스레드가 없습니다.</p>
+        <p style="margin:0 0 16px;">논문 PDF를 첨부하거나 연구 질문을 보내면 주제에 맞는 스레드가 자동으로 기록됩니다.</p>
+        <button type="button" class="primary-olive-btn" id="btnHubStartFirst">+ 첫 학술 스레드 시작하기</button>
+      </div>
+    `;
+    threadsHubList.querySelector("#btnHubStartFirst")?.addEventListener("click", () => {
+      enterHomeDraftView();
+    });
+    return;
+  }
+
+  if (filtered.length === 0) {
+    threadsHubList.innerHTML = `
+      <div class="hub-empty-box">
+        검색 조건과 일치하는 스레드가 없습니다.
+      </div>
+    `;
+    return;
+  }
+
+  const groups = groupThreadsByDateAndPin(filtered);
+  threadsHubList.innerHTML = "";
+
+  const pinSvg = `<span class="thread-pin-icon" title="상단 고정됨"><svg viewBox="0 0 16 16" width="12.5" height="12.5" fill="currentColor"><path d="m9.8 2.2 4 4-1.4.5-2.2 2.2.4 2.3-1.1 1.1-2.4-2.4-3.4 3.4-.8-.8 3.4-3.4-2.4-2.4 1.1-1.1 2.3.4 2.2-2.2.5-1.4Z"/></svg></span>`;
+  const dotsSvg = `<svg viewBox="0 0 20 20" width="15" height="15" fill="currentColor"><circle cx="4.5" cy="10" r="1.3"/><circle cx="10" cy="10" r="1.3"/><circle cx="15.5" cy="10" r="1.3"/></svg>`;
+
+  for (const grp of groups) {
+    const block = document.createElement("div");
+    block.className = "hub-group-block";
+    block.innerHTML = `<div class="hub-group-title">${escapeHtml(grp.label)} (${grp.items.length})</div>`;
+
+    for (const th of grp.items) {
+      const card = document.createElement("div");
+      card.className = "hub-thread-card";
+      card.dataset.hubThreadId = th.id;
+
+      const msgCnt = Number(th.message_count || 0);
+      const artCnt = Number(th.artifact_count || 0);
+      const paperTitle = th.primary_paper_title || "";
+      const streaming = isThreadStreaming(th.id);
+      if (streaming) card.classList.add("is-streaming");
+
+      card.innerHTML = `
+        <div class="hub-card-main">
+          <div class="hub-card-title-row">
+            ${th.pinned ? pinSvg : ""}
+            <span class="hub-card-title">${escapeHtml(th.title || "새 스레드")}</span>
+            ${
+              streaming
+                ? `<span class="hub-stream-pill"><span class="thread-stream-dot"></span>생성 중</span>`
+                : ""
+            }
+          </div>
+          ${
+            th.last_message_preview
+              ? `<div class="hub-card-preview">${escapeHtml(th.last_message_preview)}</div>`
+              : ""
+          }
+          <div class="hub-card-meta-row">
+            ${
+              paperTitle
+                ? `<span class="hub-paper-tag"><span class="pdf-badge-icon">PDF</span><span class="truncate-text">${escapeHtml(paperTitle)}</span>${
+                    th.paper_count > 1 ? ` <span>+${th.paper_count - 1}</span>` : ""
+                  }</span>`
+                : ""
+            }
+            <span>대화 ${msgCnt}개</span>
+            ${artCnt > 0 ? `<span>· 결과물 ${artCnt}개</span>` : ""}
+          </div>
+        </div>
+        <div class="hub-card-right">
+          <span class="hub-card-time">${escapeHtml(formatRelativeTimeKo(th.updated_at))}</span>
+          <button type="button" class="subtle-icon-btn hub-card-more-btn" title="스레드 옵션">${dotsSvg}</button>
+        </div>
+      `;
+
+      card.addEventListener("click", (e) => {
+        if (
+          e.target.closest(".hub-card-more-btn") ||
+          e.target.closest("input")
+        ) {
+          return;
+        }
+        loadThread(th.id);
+      });
+
+      const moreBtn = card.querySelector(".hub-card-more-btn");
+      moreBtn?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openThreadActionPopover({
+          thread: th,
+          anchorEl: /** @type {HTMLElement} */ (moreBtn),
+          source: "hub",
+          rowEl: card,
+        });
+      });
+
+      block.appendChild(card);
+    }
+
+    threadsHubList.appendChild(block);
+  }
+}
+
+async function ensureThreadCreated({
+  initialTitle = "새 스레드",
+  activePaperId = null,
+  paperIds = [],
+  titleSource = "default",
+} = {}) {
+  if (state.currentThread?.id) return state.currentThread;
+
+  const mergedIds = [
+    ...new Set([
+      ...(activePaperId ? [activePaperId] : []),
+      ...state.draftPapers.map((p) => p.id),
+      ...paperIds,
+    ].filter(Boolean)),
+  ];
+  const resolvedActive = activePaperId || mergedIds[0] || null;
+
+  const resp = await fetch("/api/threads", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: initialTitle || "새 스레드",
+      active_paper_id: resolvedActive,
+      paper_ids: mergedIds,
+      title_source: titleSource,
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error("스레드 생성에 실패했습니다.");
+  }
+  const created = await resp.json();
+  state.currentThread = created;
+  state.draftPapers = [];
+  await refreshThreadsListFromServer();
+
+  setActiveViewLayout("thread");
+  syncHeaderThreadDisplay(created);
+  syncComposerPaperUiState();
+  renderComposerContextBar();
+  renderSideCards(created);
+  renderThreadHistoryList();
+  return created;
+}
+
+async function loadThread(threadId, { openActivePdf = false } = {}) {
+  const loadSeq = ++state.threadLoadSeq;
+  abortTermStream();
+
   const resp = await fetch(`/api/threads/${threadId}`);
-  if (!resp.ok) return;
+  if (loadSeq !== state.threadLoadSeq) return;
+  if (!resp.ok) {
+    await enterHomeDraftView();
+    return;
+  }
   const th = await resp.json();
+  if (loadSeq !== state.threadLoadSeq) return;
+
+  if (th.is_streaming) {
+    state.serverStreamingThreadIds.add(th.id);
+  } else {
+    state.serverStreamingThreadIds.delete(th.id);
+  }
+
   state.currentThread = th;
-  threadTitleEl.textContent = th.title || "논문 속독";
+  state.draftPapers = [];
+  state.quotedSelection = "";
+  state.quotedPage = null;
+
+  setActiveViewLayout("thread");
+  syncComposerStreamButtons();
+  syncHeaderThreadDisplay(th, { forceClearInput: true });
   termDrawer.classList.add("hidden");
+
+  await pdfReader.syncThreadPapers(th.papers || [], th.active_paper_id);
+  if (loadSeq !== state.threadLoadSeq) return;
+  if (openActivePdf && (th.active_paper_id || th.papers?.[0]?.id)) {
+    await openPaperInRightPane(th.active_paper_id || th.papers[0].id);
+  }
+  btnToggleArtifactsCompact?.classList.toggle(
+    "hidden",
+    pdfPane.classList.contains("hidden")
+  );
 
   const activePaperForCount =
     state.libraryPapers.find((p) => p.id === th.active_paper_id) ||
@@ -496,72 +1157,79 @@ async function loadThread(threadId) {
     0;
   updateParagraphNavPills(th.current_paragraph_idx ?? -1, paraTotal);
 
-  if (th.active_paper_id) {
-    btnOpenLibrary?.classList.add("has-active-paper");
-    if (chatInput) {
-      chatInput.placeholder = "논문에 대해 질문하거나 작성할 주제를 설명해 주세요";
-    }
-  } else {
-    btnOpenLibrary?.classList.remove("has-active-paper");
-    if (chatInput) {
-      chatInput.placeholder = "작성할 논문의 주제를 설명해 주세요";
-    }
-  }
-
+  syncComposerPaperUiState();
+  renderComposerContextBar();
   renderMessages(th);
   renderSideCards(th);
   renderThreadHistoryList();
 }
 
 function renderMessages(thread) {
-  messagesContainer.innerHTML = "";
+  messagesContainer.replaceChildren();
   const msgs = thread.messages || [];
+  const activeSession = state.activeStreams.get(thread.id);
+  const hasLiveSession = Boolean(activeSession && !activeSession.isFinished);
+  const hasServerRecoveredStream = Boolean(
+    !hasLiveSession && thread.is_streaming && thread.active_stream
+  );
 
-  if (msgs.length === 0) {
-    const welcome = document.createElement("div");
-    welcome.className = "msg-assistant-wrap msg-enter";
-    const samplePaper = state.libraryPapers[0];
-    welcome.innerHTML = `
-      <div class="reasoning-badge"><span class="reasoning-text">추론 완료</span></div>
-      <div class="msg-prose">
-        <p>빠르게 읽고 싶은 논문의 PDF를 올리거나 제목, arXiv 번호 또는 링크를 보내주세요. 연구 질문, 방법, 핵심 결과와 한계를 짧게 정리해 드릴게요.</p>
-      </div>
-      <div class="followup-section">
-        <div class="followup-heading">논문 독해를 시작해 볼까요?</div>
-        <div class="followup-cards">
-          <button type="button" class="followup-card-btn" id="btnWelcomeUpload">
-            내 컴퓨터에서 <span class="fup-olive-term">논문 PDF 파일</span> 열기 (Ctrl+O)
-          </button>
-          ${
-            samplePaper
-              ? `<button type="button" class="followup-card-btn" id="btnWelcomeSample">
-                  도서관의 <span class="fup-olive-term">${escapeHtml(samplePaper.title.slice(0, 54))}</span> 논문으로 1분 핵심 읽기 시작
-                </button>`
-              : ""
-          }
-          <button type="button" class="followup-card-btn" id="btnWelcomeArxiv">
-            <span class="fup-olive-term">arXiv 번호 · DOI · PDF 링크</span>로 원문 불러오기
+  if (msgs.length === 0 && !hasLiveSession && !hasServerRecoveredStream) {
+    const primaryPaper =
+      (thread.papers || []).find((p) => p.id === thread.active_paper_id) ||
+      (thread.papers || [])[0] ||
+      null;
+
+    const kickoff = document.createElement("div");
+    kickoff.className = "thread-kickoff-card msg-enter";
+
+    if (primaryPaper) {
+      kickoff.innerHTML = `
+        <div class="tkc-top">
+          <div class="tkc-paper-info">
+            <span class="pdf-badge-icon">PDF</span>
+            <div>
+              <h3 class="tkc-title">${escapeHtml(primaryPaper.title || primaryPaper.filename)}</h3>
+              <div class="tkc-meta">${
+                primaryPaper.authors
+                  ? `${escapeHtml(primaryPaper.authors.slice(0, 72))} · `
+                  : ""
+              }${primaryPaper.page_count || 1}페이지 · 논문 독해 준비됨</div>
+            </div>
+          </div>
+          <button type="button" class="secondary-btn" id="btnKickoffOpenPdf" style="height:31px;font-size:12px;">
+            원문 PDF 뷰어 열기
           </button>
         </div>
-      </div>
-    `;
-    messagesContainer.appendChild(welcome);
-
-    welcome.querySelector("#btnWelcomeUpload")?.addEventListener("click", () => {
-      triggerNativeOrWebPdfOpen();
-    });
-    welcome.querySelector("#btnWelcomeSample")?.addEventListener("click", async () => {
-      if (!samplePaper) return;
-      await attachPaperToCurrentThread(samplePaper);
-      await sendChatMessage({
-        message: "매우 빠르게 읽는 것을 도와줘",
-        skill: "quick_summary",
-        paperId: samplePaper.id,
+        <div class="tkc-actions">
+          <button type="button" class="quick-pill accent-pill" data-tkc-skill="quick_summary" data-tkc-prompt="매우 빠르게 읽는 것을 도와줘">⚡ 1분 핵심 읽기</button>
+          <button type="button" class="quick-pill" data-tkc-skill="study_kickoff" data-tkc-prompt="이 논문을 공부하기 위한 독해 브리핑을 만들어줘">🧭 독해 브리핑</button>
+          <button type="button" class="quick-pill" data-tkc-skill="paragraph_start" data-tkc-prompt="한 문단씩 읽혀줘.">📖 한 문단씩 읽혀줘</button>
+          <button type="button" class="quick-pill" data-tkc-skill="math_explain" data-tkc-prompt="논문에 등장하는 핵심 수식과 기호를 물리적·수학적 의미까지 해설해줘">📐 핵심 수식 해부</button>
+          <button type="button" class="quick-pill" data-tkc-skill="citation_verify" data-tkc-prompt="이 논문의 핵심 주장과 실험 수치가 본문 근거와 정확히 일치하는지 인용 검증해줘">🔍 인용 검증</button>
+          <button type="button" class="quick-pill" data-tkc-skill="peer_review" data-tkc-prompt="이 논문을 학회 심사위원 관점에서 강점, 약점, 한계와 보완점으로 원고 리뷰해줘">✍ 원고 리뷰</button>
+        </div>
+      `;
+      kickoff.querySelector("#btnKickoffOpenPdf")?.addEventListener("click", () => {
+        openPaperInRightPane(primaryPaper.id);
       });
-    });
-    welcome.querySelector("#btnWelcomeArxiv")?.addEventListener("click", () => {
-      openLibraryModal(true);
-    });
+      kickoff.querySelectorAll("[data-tkc-skill]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          sendChatMessage({
+            message: btn.getAttribute("data-tkc-prompt") || "",
+            skill: btn.getAttribute("data-tkc-skill") || "auto",
+            paperId: primaryPaper.id,
+          });
+        });
+      });
+    } else {
+      kickoff.innerHTML = `
+        <div class="tkc-meta" style="font-size:13px;color:var(--text-secondary);">
+          아래 입력창에 연구 질문을 입력하거나 <strong>+</strong> 버튼으로 논문 PDF를 첨부해 대화를 시작하세요.
+        </div>
+      `;
+    }
+
+    messagesContainer.appendChild(kickoff);
     return;
   }
 
@@ -592,6 +1260,56 @@ function renderMessages(thread) {
       messagesContainer.appendChild(shell.element);
     }
   });
+
+  if (hasLiveSession && activeSession) {
+    const lastMsg = msgs[msgs.length - 1];
+    const userAlreadyPersisted = activeSession.userMessageId
+      ? msgs.some((m) => m.id === activeSession.userMessageId)
+      : Boolean(
+          lastMsg &&
+            lastMsg.role === "user" &&
+            lastMsg.content === activeSession.userText &&
+            (lastMsg.created_at || 0) >= activeSession.startedAtSec
+        );
+    if (!userAlreadyPersisted && activeSession.tempUserEl) {
+      messagesContainer.appendChild(activeSession.tempUserEl);
+    }
+    const assistantAlreadyPersisted = activeSession.doneMessage?.id
+      ? msgs.some((m) => m.id === activeSession.doneMessage.id)
+      : false;
+    if (!assistantAlreadyPersisted && activeSession.assistantShell?.element) {
+      messagesContainer.appendChild(activeSession.assistantShell.element);
+    }
+  } else if (hasServerRecoveredStream && thread.active_stream) {
+    const snap = thread.active_stream;
+    const recoveredShell = createAssistantMessageShell({
+      initialPaper: snap.read_paper || null,
+      startedAtMs: snap.started_at || null,
+      onOpenPaper: (pid) => openPaperInRightPane(pid),
+      onSaveDoc: (md, paper) => saveAnswerAsDocument(md, paper),
+      onCreateMindmap: (md, paper) => createAnswerMindmap(md, paper),
+      onSpeakText: (txt) => speakText(txt),
+      onAskFollowup: (q) => sendChatMessage({ message: q, skill: "qa" }),
+      onRegenerate: (el) => handleRegenerateFromElement(el),
+      onCopySuccess: (msg) => showToast(msg),
+    });
+    if (snap.model || snap.think_level) {
+      recoveredShell.setReasoningMeta({
+        model: snap.model || "",
+        think_level: snap.think_level || "",
+      });
+    }
+    if (snap.thinking) {
+      recoveredShell.appendThinking(snap.thinking);
+    }
+    if (snap.reasoning_done) {
+      recoveredShell.markReasoningDone(snap.elapsed || 0);
+    }
+    if (snap.content) {
+      recoveredShell.setMarkdown(snap.content, true);
+    }
+    messagesContainer.appendChild(recoveredShell.element);
+  }
 
   scrollChatToBottom(true);
 }
@@ -725,6 +1443,20 @@ function renderSideCards(thread) {
 
 function renderComposerContextBar() {
   const items = [];
+
+  if (state.activeView === "home" && state.draftPapers.length > 0) {
+    for (const p of state.draftPapers) {
+      items.push(`
+        <div class="context-paper-chip" data-draft-paper="${escapeHtml(p.id)}">
+          <span class="pdf-badge-icon">PDF</span>
+          <span class="context-paper-title">${escapeHtml(p.title || p.filename)}</span>
+          <button type="button" class="context-paper-open-btn" data-open-draft-pdf="${escapeHtml(p.id)}">원문 열기</button>
+          <button type="button" class="icon-close-btn" data-remove-draft-pdf="${escapeHtml(p.id)}" style="width:18px;height:18px;" title="첨부 해제">✕</button>
+        </div>
+      `);
+    }
+  }
+
   if (state.quotedSelection) {
     const pTag = state.quotedPage ? `${state.quotedPage}p` : "선택 구절";
     items.push(`
@@ -747,6 +1479,23 @@ function renderComposerContextBar() {
       state.quotedPage = null;
       renderComposerContextBar();
       updateSendButtonVisual();
+    });
+    composerContextBar.querySelectorAll("[data-remove-draft-pdf]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const pid = btn.getAttribute("data-remove-draft-pdf");
+        state.draftPapers = state.draftPapers.filter((x) => x.id !== pid);
+        syncComposerPaperUiState();
+        renderComposerContextBar();
+      });
+    });
+    composerContextBar.querySelectorAll("[data-open-draft-pdf]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const pid = btn.getAttribute("data-open-draft-pdf");
+        const paper = state.draftPapers.find((x) => x.id === pid);
+        if (paper) {
+          await attachPaperToCurrentThread(paper);
+        }
+      });
     });
   }
 }
@@ -807,6 +1556,24 @@ document.addEventListener("mouseout", (e) => {
   }
 });
 
+const PAPER_REQUIRED_SKILLS = new Set([
+  "quick_summary",
+  "study_kickoff",
+  "paragraph_start",
+  "paragraph_next",
+  "paragraph_prev",
+  "paragraph_jump",
+  "citation_verify",
+  "add_citation",
+  "peer_review",
+]);
+
+function hasInlinePaperUrlOrId(text = "") {
+  return /(https?:\/\/\S+\.pdf|https?:\/\/arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(?:v\d+)?|\barXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?|https?:\/\/(?:dx\.)?doi\.org\/\S+|\bdoi:\s*10\.\d{4,9}\/\S+)/i.test(
+    String(text || "")
+  );
+}
+
 // ---------- Send Chat & Stream SSE ----------
 async function sendChatMessage({
   message,
@@ -814,12 +1581,63 @@ async function sendChatMessage({
   paperId = null,
 } = {}) {
   const text = (message !== undefined ? message : chatInput.value).trim();
-  if (!text || !state.currentThread) return;
+  if (!text) return;
 
-  if (state.chatAbortController) {
-    state.chatAbortController.abort();
+  const threadPaperIds = new Set(
+    (state.currentThread?.paper_ids || []).concat(
+      (state.currentThread?.papers || []).map((p) => p.id)
+    )
+  );
+  const validReaderPid =
+    pdfReader.activePaperId &&
+    (!state.currentThread || threadPaperIds.has(pdfReader.activePaperId))
+      ? pdfReader.activePaperId
+      : null;
+
+  const candidatePid =
+    paperId ||
+    validReaderPid ||
+    state.currentThread?.active_paper_id ||
+    state.draftPapers[state.draftPapers.length - 1]?.id ||
+    null;
+
+  // Guard paper-only reading skills before creating a dead empty thread
+  if (!candidatePid && PAPER_REQUIRED_SKILLS.has(skill) && !hasInlinePaperUrlOrId(text)) {
+    showToast("먼저 분석할 논문 PDF를 첨부하거나 도서관에서 선택해 주세요.");
+    openLibraryModal(false);
+    return;
   }
-  state.chatAbortController = new AbortController();
+
+  if (state.currentThread?.id && isThreadStreaming(state.currentThread.id)) {
+    showToast("현재 스레드에서 답변을 생성 중입니다. 완료 후 보내거나 중지 버튼을 눌러주세요.");
+    return;
+  }
+
+  const isFirstTurnOfNewThread = !state.currentThread;
+  if (!state.currentThread) {
+    const draftPaperObj =
+      state.draftPapers.find((p) => p.id === candidatePid) ||
+      state.libraryPapers.find((p) => p.id === candidatePid) ||
+      null;
+    const seedTitle = draftPaperObj
+      ? formatCleanPaperTitleForThread(draftPaperObj)
+      : "새 스레드";
+    try {
+      await ensureThreadCreated({
+        initialTitle: seedTitle,
+        activePaperId: candidatePid,
+        titleSource: draftPaperObj ? "paper" : "default",
+      });
+    } catch (err) {
+      showToast(err.message || "스레드를 생성하지 못했습니다.");
+      return;
+    }
+  }
+
+  const streamCtrl = new AbortController();
+  const streamThreadId = state.currentThread.id;
+  const isViewingThisThread = () =>
+    state.activeView === "thread" && state.currentThread?.id === streamThreadId;
 
   if (message === undefined) {
     chatInput.value = "";
@@ -834,15 +1652,14 @@ async function sendChatMessage({
   renderComposerContextBar();
 
   if ((state.currentThread.messages || []).length === 0) {
-    messagesContainer.innerHTML = "";
+    messagesContainer.replaceChildren();
   }
 
-  const activePid =
-    paperId ||
-    pdfReader.activePaperId ||
-    state.currentThread.active_paper_id ||
+  const activePid = candidatePid || state.currentThread.active_paper_id || null;
+  const activePaperObj =
+    state.libraryPapers.find((p) => p.id === activePid) ||
+    (state.currentThread.papers || []).find((p) => p.id === activePid) ||
     null;
-  const activePaperObj = state.libraryPapers.find((p) => p.id === activePid) || null;
 
   const tempUserEl = createUserMessageElement(
     {
@@ -876,11 +1693,24 @@ async function sendChatMessage({
   messagesContainer.appendChild(assistantShell.element);
   scrollChatToBottom(true);
 
-  btnSendChat.classList.add("hidden");
-  btnStopStream.classList.remove("hidden");
+  const session = {
+    threadId: streamThreadId,
+    abortController: streamCtrl,
+    tempUserEl,
+    assistantShell,
+    userText: text,
+    startedAtSec: Date.now() / 1000 - 2,
+    userMessageId: null,
+    doneMessage: null,
+    isFinished: false,
+    explicitlyStopped: false,
+  };
+  state.activeStreams.set(streamThreadId, session);
+  syncComposerStreamButtons();
+  renderThreadHistoryList();
 
   try {
-    const resp = await fetch(`/api/threads/${state.currentThread.id}/chat/stream`, {
+    const resp = await fetch(`/api/threads/${streamThreadId}/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -893,11 +1723,12 @@ async function sendChatMessage({
         model_family: state.modelFamily,
         think_level: state.thinkLevel,
       }),
-      signal: state.chatAbortController.signal,
+      signal: streamCtrl.signal,
     });
 
     if (!resp.ok || !resp.body) {
-      throw new Error(`HTTP ${resp.status}`);
+      const errBody = await resp.json().catch(() => ({}));
+      throw new Error(errBody.detail || `HTTP ${resp.status}`);
     }
 
     const reader = resp.body.getReader();
@@ -921,9 +1752,52 @@ async function sendChatMessage({
           continue;
         }
 
-        if (evt.type === "paper_read") {
+        if (evt.type === "user_saved" && evt.message) {
+          session.userMessageId = evt.message.id || null;
+          if (evt.message.id) {
+            const existingPersistedEl = isViewingThisThread()
+              ? messagesContainer.querySelector(
+                  `[data-msg-id="${CSS.escape(String(evt.message.id))}"]`
+                )
+              : null;
+            if (
+              existingPersistedEl &&
+              existingPersistedEl !== session.tempUserEl &&
+              session.tempUserEl.isConnected
+            ) {
+              session.tempUserEl.remove();
+            } else {
+              session.tempUserEl.dataset.msgId = String(evt.message.id);
+            }
+          }
+          if (isViewingThisThread() && state.currentThread) {
+            state.currentThread.messages = state.currentThread.messages || [];
+            if (!state.currentThread.messages.some((m) => m.id === evt.message.id)) {
+              state.currentThread.messages.push(evt.message);
+            }
+          }
+        } else if (evt.type === "thread_updated" && evt.thread) {
+          if (
+            isViewingThisThread() &&
+            state.currentThread &&
+            (!state.currentThread.title_locked || evt.thread.title_source === "user")
+          ) {
+            state.currentThread.title = evt.thread.title || state.currentThread.title;
+            state.currentThread.title_source =
+              evt.thread.title_source || state.currentThread.title_source;
+            syncHeaderThreadDisplay(state.currentThread);
+          }
+          const idx = state.threads.findIndex((t) => t.id === evt.thread.id);
+          if (idx !== -1 && evt.thread.title && !state.threads[idx].title_locked) {
+            state.threads[idx].title = evt.thread.title;
+            renderThreadHistoryList();
+            if (state.activeView === "threads_hub") renderThreadsHub();
+            if (state.activeView === "home") renderHomeViewExtras();
+          }
+        } else if (evt.type === "paper_read") {
           assistantShell.setReadPaper(evt.paper);
           if (
+            isViewingThisThread() &&
             evt.paper?.id &&
             !pdfPane.classList.contains("hidden") &&
             pdfReader.activePaperId !== evt.paper.id
@@ -931,10 +1805,14 @@ async function sendChatMessage({
             await openPaperInRightPane(evt.paper.id);
           }
         } else if (evt.type === "focus_paragraph") {
-          const pIdx = Number(evt.paragraph?.index ?? state.currentThread?.current_paragraph_idx ?? 0);
-          const pTotal = Number(evt.total || 0);
-          updateParagraphNavPills(pIdx, pTotal);
-          await openPaperInRightPane(evt.paper_id, evt.paragraph);
+          if (isViewingThisThread()) {
+            const pIdx = Number(
+              evt.paragraph?.index ?? state.currentThread?.current_paragraph_idx ?? 0
+            );
+            const pTotal = Number(evt.total || 0);
+            updateParagraphNavPills(pIdx, pTotal);
+            await openPaperInRightPane(evt.paper_id, evt.paragraph);
+          }
         } else if (evt.type === "reasoning_start") {
           assistantShell.setReasoningMeta(evt);
         } else if (evt.type === "thinking_delta") {
@@ -943,37 +1821,91 @@ async function sendChatMessage({
           assistantShell.markReasoningDone(evt.elapsed);
         } else if (evt.type === "delta") {
           assistantShell.appendDelta(evt.text);
-          scrollChatToBottom(false);
+          if (isViewingThisThread()) {
+            scrollChatToBottom(false);
+          }
+        } else if (evt.type === "aborted") {
+          session.isFinished = true;
+          if (evt.message) {
+            session.doneMessage = evt.message;
+            assistantShell.finalize(evt.message);
+            if (isViewingThisThread() && state.currentThread) {
+              state.currentThread.messages = state.currentThread.messages || [];
+              if (!state.currentThread.messages.some((m) => m.id === evt.message.id)) {
+                state.currentThread.messages.push(evt.message);
+              }
+            }
+          } else {
+            assistantShell.markStopped();
+          }
         } else if (evt.type === "error") {
+          session.isFinished = true;
+          assistantShell.markStopped();
           assistantShell.setMarkdown(`**오류:** ${evt.message}`);
         } else if (evt.type === "done" && evt.message) {
+          session.isFinished = true;
+          session.doneMessage = evt.message;
           assistantShell.finalize(evt.message);
-          state.currentThread.messages = state.currentThread.messages || [];
-          state.currentThread.messages.push(evt.message);
-          scrollChatToBottom(false);
+          if (isViewingThisThread() && state.currentThread) {
+            state.currentThread.messages = state.currentThread.messages || [];
+            if (!state.currentThread.messages.some((m) => m.id === evt.message.id)) {
+              state.currentThread.messages.push(evt.message);
+            }
+            scrollChatToBottom(false);
+          } else {
+            const bgTitle =
+              state.threads.find((t) => t.id === streamThreadId)?.title || "백그라운드 스레드";
+            showToast(`'${bgTitle.slice(0, 28)}' 답변 생성이 완료되었습니다.`);
+          }
         }
       }
     }
 
-    const thResp = await fetch(`/api/threads/${state.currentThread.id}`);
-    if (thResp.ok) {
-      const fresh = await thResp.json();
-      state.currentThread = fresh;
-      threadTitleEl.textContent = fresh.title;
-      renderSideCards(fresh);
-      renderThreadHistoryList();
+    if (isViewingThisThread()) {
+      const thResp = await fetch(`/api/threads/${streamThreadId}`);
+      if (thResp.ok && isViewingThisThread()) {
+        const fresh = await thResp.json();
+        state.currentThread = fresh;
+        syncHeaderThreadDisplay(fresh);
+        renderSideCards(fresh);
+      }
+    }
+
+    // Web-mode fallback to pick up background AI title refinement ~3s after turn 1
+    if (isFirstTurnOfNewThread && !window.scholinarDesktop && !session.explicitlyStopped) {
+      setTimeout(async () => {
+        await refreshThreadsListFromServer();
+        if (state.currentThread?.id === streamThreadId && !state.currentThread.title_locked) {
+          const matched = state.threads.find((t) => t.id === streamThreadId);
+          if (matched && matched.title !== state.currentThread.title) {
+            state.currentThread.title = matched.title;
+            syncHeaderThreadDisplay(state.currentThread);
+          }
+        }
+        renderThreadHistoryList();
+        if (state.activeView === "threads_hub") renderThreadsHub();
+        if (state.activeView === "home") renderHomeViewExtras();
+      }, 3200);
     }
   } catch (err) {
-    if (err.name === "AbortError") {
-      assistantShell.markReasoningDone(0);
-      showToast("생성을 중지했습니다.");
+    session.isFinished = true;
+    if (err.name === "AbortError" || session.explicitlyStopped) {
+      assistantShell.markStopped();
     } else {
+      assistantShell.markStopped();
       assistantShell.setMarkdown(`**응답 오류:** ${err.message}`);
     }
   } finally {
-    btnStopStream.classList.add("hidden");
-    btnSendChat.classList.remove("hidden");
-    state.chatAbortController = null;
+    session.isFinished = true;
+    if (state.activeStreams.get(streamThreadId) === session) {
+      state.activeStreams.delete(streamThreadId);
+    }
+    state.serverStreamingThreadIds.delete(streamThreadId);
+    syncComposerStreamButtons();
+    await refreshThreadsListFromServer();
+    renderThreadHistoryList();
+    if (state.activeView === "threads_hub") renderThreadsHub();
+    if (state.activeView === "home") renderHomeViewExtras();
   }
 }
 
@@ -1132,6 +2064,48 @@ document.getElementById("btnTermSpeak")?.addEventListener("click", () => {
 });
 
 // ---------- PDF Upload & Import ----------
+async function handleIngestedPapersInActiveContext(papers = []) {
+  if (!papers || papers.length === 0) return;
+  for (const p of papers) {
+    if (!state.libraryPapers.some((x) => x.id === p.id)) {
+      state.libraryPapers.unshift(p);
+    }
+  }
+  const last = papers[papers.length - 1];
+
+  if (state.currentThread) {
+    const thResp = await fetch(`/api/threads/${state.currentThread.id}`);
+    if (thResp.ok) {
+      state.currentThread = await thResp.json();
+      syncHeaderThreadDisplay(state.currentThread);
+      renderSideCards(state.currentThread);
+      if ((state.currentThread.messages || []).length === 0) {
+        renderMessages(state.currentThread);
+      }
+    }
+    await refreshThreadsListFromServer();
+    renderThreadHistoryList();
+    syncComposerPaperUiState();
+    showToast(`'${(last.title || last.filename).slice(0, 34)}' 논문이 스레드에 첨부되었습니다.`);
+    return;
+  }
+
+  // On Home or Threads Hub: stage paper(s) cleanly in Home draft composer without creating an empty thread
+  if (state.activeView === "threads_hub") {
+    await enterHomeDraftView({ keepDraftPapers: true });
+  }
+  for (const p of papers) {
+    if (!state.draftPapers.some((x) => x.id === p.id)) {
+      state.draftPapers.push(p);
+    }
+  }
+  syncComposerPaperUiState();
+  renderComposerContextBar();
+  renderHomeViewExtras();
+  chatInput?.focus();
+  showToast(`'${(last.title || last.filename).slice(0, 34)}' 논문이 첨부되었습니다. 질문하거나 원문을 열어보세요.`);
+}
+
 async function handlePdfFilesUpload(fileList) {
   const files = Array.from(fileList || []).filter(
     (f) => f.type === "application/pdf" || f.name.toLowerCase().endsWith(".pdf")
@@ -1142,7 +2116,7 @@ async function handlePdfFilesUpload(fileList) {
   }
 
   showToast(`논문 분석 중: ${files[0].name}...`);
-  let lastUploaded = null;
+  const uploaded = [];
 
   for (const file of files) {
     const fd = new FormData();
@@ -1160,43 +2134,56 @@ async function handlePdfFilesUpload(fileList) {
       showToast(err.detail || "PDF 업로드에 실패했습니다.");
       continue;
     }
-    lastUploaded = await resp.json();
-    if (!state.libraryPapers.some((x) => x.id === lastUploaded.id)) {
-      state.libraryPapers.unshift(lastUploaded);
-    }
+    uploaded.push(await resp.json());
   }
 
-  if (lastUploaded && state.currentThread) {
-    const thResp = await fetch(`/api/threads/${state.currentThread.id}`);
-    if (thResp.ok) {
-      state.currentThread = await thResp.json();
-      threadTitleEl.textContent = state.currentThread.title;
-      renderSideCards(state.currentThread);
-    }
-    btnOpenLibrary?.classList.add("has-active-paper");
-    chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
-    showToast(`'${lastUploaded.title.slice(0, 34)}' 논문이 채팅에 첨부되었습니다.`);
+  if (uploaded.length > 0) {
+    await handleIngestedPapersInActiveContext(uploaded);
   }
 }
 
 async function attachPaperToCurrentThread(paper) {
-  if (!state.currentThread || !paper) return;
+  if (!paper) return;
+
+  if (!state.currentThread) {
+    await ensureThreadCreated({
+      initialTitle: formatCleanPaperTitleForThread(paper),
+      activePaperId: paper.id,
+      paperIds: [paper.id],
+      titleSource: "paper",
+    });
+    if (state.currentThread) {
+      renderMessages(state.currentThread);
+    }
+    await openPaperInRightPane(paper.id);
+    return;
+  }
+
+  const shouldUpdateTitle =
+    !state.currentThread.title_locked &&
+    isDefaultThreadTitleClient(state.currentThread.title);
   const resp = await fetch(`/api/threads/${state.currentThread.id}`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       active_paper_id: paper.id,
       add_paper_id: paper.id,
-      title:
-        state.currentThread.title === "논문 속독"
-          ? (paper.title || "논문 속독").slice(0, 42)
-          : undefined,
+      ...(shouldUpdateTitle
+        ? {
+            title: formatCleanPaperTitleForThread(paper),
+            title_source: "paper",
+          }
+        : {}),
     }),
   });
   if (resp.ok) {
     state.currentThread = await resp.json();
-    threadTitleEl.textContent = state.currentThread.title;
+    syncHeaderThreadDisplay(state.currentThread);
     renderSideCards(state.currentThread);
+    if ((state.currentThread.messages || []).length === 0) {
+      renderMessages(state.currentThread);
+    }
+    await refreshThreadsListFromServer();
     renderThreadHistoryList();
   }
   await openPaperInRightPane(paper.id);
@@ -1205,11 +2192,12 @@ async function attachPaperToCurrentThread(paper) {
 // ---------- Artifacts: Save as Document & Mindmap ----------
 async function saveAnswerAsDocument(markdownContent, paper) {
   if (!state.currentThread) return;
+  const targetThreadId = state.currentThread.id;
   const title = paper
     ? `${paper.title.slice(0, 28)} — 독해 노트`
     : "논문 독해 노트";
   const resp = await fetch(
-    `/api/threads/${state.currentThread.id}/artifacts/document`,
+    `/api/threads/${targetThreadId}/artifacts/document`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1222,21 +2210,26 @@ async function saveAnswerAsDocument(markdownContent, paper) {
   );
   if (resp.ok) {
     const art = await resp.json();
-    state.currentThread.artifacts = [art, ...(state.currentThread.artifacts || [])];
-    renderSideCards(state.currentThread);
+    if (state.currentThread?.id === targetThreadId) {
+      state.currentThread.artifacts = [art, ...(state.currentThread.artifacts || [])];
+      renderSideCards(state.currentThread);
+      openArtifactViewerModal(art);
+    }
+    await refreshThreadsListFromServer();
+    if (state.activeView === "threads_hub") renderThreadsHub();
     showToast("답변을 새 문서(결과물)로 저장했습니다.");
-    openArtifactViewerModal(art);
   }
 }
 
 async function createAnswerMindmap(markdownContent, paper) {
   if (!state.currentThread) return;
+  const targetThreadId = state.currentThread.id;
   showToast("답변을 바탕으로 마인드맵을 생성하고 있습니다...");
   const title = paper
     ? `${paper.title.slice(0, 26)} 마인드맵`
     : "논문 핵심 마인드맵";
   const resp = await fetch(
-    `/api/threads/${state.currentThread.id}/artifacts/mindmap`,
+    `/api/threads/${targetThreadId}/artifacts/mindmap`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1252,9 +2245,15 @@ async function createAnswerMindmap(markdownContent, paper) {
   );
   if (resp.ok) {
     const art = await resp.json();
-    state.currentThread.artifacts = [art, ...(state.currentThread.artifacts || [])];
-    renderSideCards(state.currentThread);
-    openArtifactViewerModal(art);
+    if (state.currentThread?.id === targetThreadId) {
+      state.currentThread.artifacts = [art, ...(state.currentThread.artifacts || [])];
+      renderSideCards(state.currentThread);
+      openArtifactViewerModal(art);
+    } else {
+      showToast("백그라운드 스레드의 마인드맵 생성이 완료되었습니다.");
+    }
+    await refreshThreadsListFromServer();
+    if (state.activeView === "threads_hub") renderThreadsHub();
   } else {
     showToast("마인드맵 생성에 실패했습니다.");
   }
@@ -1462,73 +2461,181 @@ document.getElementById("btnCloseCommentModal")?.addEventListener("click", () =>
   document.getElementById("commentModal")?.classList.add("hidden");
 });
 
-// ---------- Thread History List in Expanded Sidebar ----------
-function renderThreadHistoryList() {
-  const container = document.getElementById("threadListContainer");
-  if (!container) return;
-  container.innerHTML = "";
-  state.threads.forEach((th) => {
-    const row = document.createElement("div");
-    row.className = `thread-item ${
-      state.currentThread?.id === th.id ? "active" : ""
-    }`;
-    row.innerHTML = `
-      <span class="thread-item-title">${escapeHtml(th.title || "논문 속독")}</span>
-      <button type="button" class="thread-del-btn" title="삭제">✕</button>
-    `;
-    row.addEventListener("click", async (e) => {
-      if (e.target.closest(".thread-del-btn")) return;
-      await loadThread(th.id);
-    });
-    row.querySelector(".thread-del-btn")?.addEventListener("click", async (e) => {
-      e.stopPropagation();
-      await fetch(`/api/threads/${th.id}`, { method: "DELETE" });
-      const listResp = await fetch("/api/threads");
-      state.threads = listResp.ok ? await listResp.json() : [];
-      if (state.threads.length) {
-        await loadThread(state.threads[0].id);
-      } else {
-        const createResp = await fetch("/api/threads", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ title: "논문 속독" }),
-        });
-        if (createResp.ok) {
-          const created = await createResp.json();
-          state.threads = [created];
-          await loadThread(created.id);
-        }
-      }
-    });
-    container.appendChild(row);
-  });
+// ---------- Thread History List, Context Menu, Rename, Pin & Delete ----------
+
+function closeThreadActionPopover() {
+  threadActionPopover?.classList.add("hidden");
+  if (state.activeThreadMenuCtx?.anchorEl) {
+    state.activeThreadMenuCtx.anchorEl.classList.remove("menu-open");
+  }
+  document
+    .querySelectorAll(".menu-open")
+    .forEach((b) => b.classList.remove("menu-open"));
+  state.activeThreadMenuCtx = null;
 }
 
-// ---------- UI Event Bindings ----------
-document.getElementById("btnNewThread")?.addEventListener("click", async () => {
-  const resp = await fetch("/api/threads", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: "논문 속독" }),
-  });
-  if (resp.ok) {
-    const created = await resp.json();
-    state.threads.unshift(created);
-    await loadThread(created.id);
-  }
-});
+function openThreadActionPopover({ thread, anchorEl, source, rowEl = null }) {
+  if (!thread || !anchorEl || !threadActionPopover) return;
 
-threadTitleEl?.addEventListener("click", async () => {
-  const currentThread = /** @type {any} */ (state.currentThread);
-  if (!currentThread || threadTitleEl.querySelector("input")) return;
-  const prevTitle = currentThread.title || "논문 속독";
-  const threadId = currentThread.id;
+  if (
+    state.activeThreadMenuCtx?.threadId === thread.id &&
+    state.activeThreadMenuCtx?.anchorEl === anchorEl &&
+    !threadActionPopover.classList.contains("hidden")
+  ) {
+    closeThreadActionPopover();
+    return;
+  }
+
+  closeThreadActionPopover();
+  railMorePopover?.classList.add("hidden");
+  document.getElementById("skillsDropdown")?.classList.add("hidden");
+
+  state.activeThreadMenuCtx = {
+    threadId: thread.id,
+    source,
+    anchorEl,
+    rowEl,
+  };
+  anchorEl.classList.add("menu-open");
+
+  if (threadPopPinLabel) {
+    threadPopPinLabel.textContent = thread.pinned ? "상단 고정 해제" : "상단 고정";
+  }
+
+  threadActionPopover.classList.remove("hidden");
+  const rect = anchorEl.getBoundingClientRect();
+  const popW = 170;
+  const popH = 122;
+  const left = Math.min(window.innerWidth - popW - 10, Math.max(8, rect.left));
+  const top =
+    rect.bottom + popH + 12 > window.innerHeight
+      ? Math.max(8, rect.top - popH - 6)
+      : rect.bottom + 5;
+  threadActionPopover.style.left = `${left}px`;
+  threadActionPopover.style.top = `${top}px`;
+}
+
+async function renameThreadById(threadId, nextTitleRaw) {
+  const next = String(nextTitleRaw || "").trim();
+  if (!threadId || !next) return false;
+
+  const resp = await fetch(`/api/threads/${threadId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      title: next,
+      title_locked: true,
+      title_source: "user",
+      touch: false,
+    }),
+  });
+  if (!resp.ok) {
+    showToast("스레드 제목 변경에 실패했습니다.");
+    return false;
+  }
+  const updated = await resp.json();
+  if (state.currentThread?.id === threadId) {
+    state.currentThread = updated;
+    syncHeaderThreadDisplay(updated);
+  }
+  await refreshThreadsListFromServer();
+  renderThreadHistoryList();
+  if (state.activeView === "threads_hub") renderThreadsHub();
+  if (state.activeView === "home") renderHomeViewExtras();
+  return true;
+}
+
+async function togglePinThreadById(threadId) {
+  const target =
+    state.threads.find((t) => t.id === threadId) ||
+    (state.currentThread?.id === threadId ? state.currentThread : null);
+  if (!target) return;
+  const nextPinned = !Boolean(target.pinned);
+
+  const resp = await fetch(`/api/threads/${threadId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      pinned: nextPinned,
+      touch: false,
+    }),
+  });
+  if (!resp.ok) return;
+  const updated = await resp.json();
+  if (state.currentThread?.id === threadId) {
+    state.currentThread = updated;
+    syncHeaderThreadDisplay(updated);
+  }
+  await refreshThreadsListFromServer();
+  renderThreadHistoryList();
+  if (state.activeView === "threads_hub") renderThreadsHub();
+  showToast(nextPinned ? "스레드를 상단에 고정했습니다." : "상단 고정을 해제했습니다.");
+}
+
+function closeDeleteThreadModal() {
+  state.pendingDeleteThreadId = null;
+  deleteThreadModal?.classList.add("hidden");
+}
+
+function promptDeleteThreadById(threadId) {
+  const target =
+    state.threads.find((t) => t.id === threadId) ||
+    (state.currentThread?.id === threadId ? state.currentThread : null);
+  if (!target || !deleteThreadModal) return;
+
+  state.pendingDeleteThreadId = threadId;
+  if (deleteThreadDesc) {
+    deleteThreadDesc.textContent = `'${target.title || "새 스레드"}' 스레드를 삭제합니다.`;
+  }
+  deleteThreadModal.classList.remove("hidden");
+  document.getElementById("btnConfirmDeleteThread")?.focus();
+}
+
+async function confirmPendingThreadDelete() {
+  const tid = state.pendingDeleteThreadId;
+  closeDeleteThreadModal();
+  if (!tid) return;
+
+  if (isThreadStreaming(tid)) {
+    const session = state.activeStreams.get(tid);
+    if (session) {
+      session.explicitlyStopped = true;
+      session.abortController.abort();
+      state.activeStreams.delete(tid);
+    }
+    state.serverStreamingThreadIds.delete(tid);
+  }
+
+  await fetch(`/api/threads/${tid}`, { method: "DELETE" });
+  await refreshThreadsListFromServer();
+
+  if (state.currentThread?.id === tid) {
+    await enterHomeDraftView();
+  } else {
+    renderThreadHistoryList();
+    if (state.activeView === "threads_hub") renderThreadsHub();
+    if (state.activeView === "home") renderHomeViewExtras();
+  }
+  showToast("스레드를 삭제했습니다.");
+}
+
+document
+  .getElementById("btnCloseDeleteThreadModal")
+  ?.addEventListener("click", () => closeDeleteThreadModal());
+document
+  .getElementById("btnCancelDeleteThread")
+  ?.addEventListener("click", () => closeDeleteThreadModal());
+document
+  .getElementById("btnConfirmDeleteThread")
+  ?.addEventListener("click", () => confirmPendingThreadDelete());
+
+function startInlineRenameOnRowElement(titleSpanEl, threadObj) {
+  if (!titleSpanEl || !threadObj || titleSpanEl.querySelector("input")) return;
+  const prevTitle = threadObj.title || "새 스레드";
   const input = document.createElement("input");
   input.type = "text";
   input.value = prevTitle;
-  input.className = "thread-title-inline-input";
-  input.style.cssText =
-    "font:inherit;color:inherit;background:#fff;border:1px solid #5f711f;border-radius:6px;padding:2px 8px;min-width:180px;outline:none;";
+  input.className = "thread-inline-rename-input";
 
   let committed = false;
   const finish = async (save) => {
@@ -1536,39 +2643,324 @@ threadTitleEl?.addEventListener("click", async () => {
     committed = true;
     const next = input.value.trim();
     if (save && next && next !== prevTitle) {
-      const resp = await fetch(`/api/threads/${threadId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: next }),
-      });
-      if (resp.ok) {
-        const updatedThread = await resp.json();
-        state.currentThread = updatedThread;
-        threadTitleEl.textContent = updatedThread?.title || next;
-        const listResp = await fetch("/api/threads");
-        if (listResp.ok) state.threads = await listResp.json();
-        renderThreadHistoryList();
-        return;
+      titleSpanEl.textContent = next;
+      const ok = await renameThreadById(threadObj.id, next);
+      if (!ok && titleSpanEl.isConnected) {
+        titleSpanEl.textContent = prevTitle;
       }
+      return;
+    }
+    titleSpanEl.textContent = prevTitle;
+  };
+
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("dblclick", (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.isComposing) {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(true);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      finish(false);
+    }
+  });
+  input.addEventListener("blur", () => {
+    if (committed || !input.isConnected) return;
+    finish(true);
+  });
+
+  titleSpanEl.textContent = "";
+  titleSpanEl.appendChild(input);
+  input.focus();
+  input.select();
+}
+
+function startHeaderThreadTitleRename() {
+  const currentThread = /** @type {any} */ (state.currentThread);
+  if (!currentThread || !threadTitleEl || threadTitleWrap?.querySelector("input")) return;
+  const prevTitle = currentThread.title || "새 스레드";
+  const threadId = currentThread.id;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.value = prevTitle;
+  input.className = "thread-inline-rename-input";
+  input.style.cssText = "min-width:210px;height:27px;font-size:13.3px;font-weight:600;";
+
+  let committed = false;
+  const finish = async (save) => {
+    if (committed) return;
+    committed = true;
+    const next = input.value.trim();
+    if (save && next && next !== prevTitle) {
+      threadTitleEl.textContent = next;
+      const ok = await renameThreadById(threadId, next);
+      if (!ok && state.currentThread?.id === threadId) {
+        threadTitleEl.textContent = prevTitle;
+      }
+      return;
     }
     threadTitleEl.textContent = prevTitle;
   };
 
+  input.addEventListener("click", (e) => e.stopPropagation());
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && !e.isComposing) {
       e.preventDefault();
+      e.stopPropagation();
       finish(true);
     } else if (e.key === "Escape") {
       e.preventDefault();
+      e.stopPropagation();
       finish(false);
     }
   });
-  input.addEventListener("blur", () => finish(true));
+  input.addEventListener("blur", () => {
+    if (committed || !input.isConnected) return;
+    finish(true);
+  });
 
   threadTitleEl.textContent = "";
   threadTitleEl.appendChild(input);
   input.focus();
   input.select();
+}
+
+threadActionPopover?.querySelectorAll("[data-thread-act]").forEach((btn) => {
+  btn.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    const act = btn.getAttribute("data-thread-act");
+    const ctx = state.activeThreadMenuCtx;
+    closeThreadActionPopover();
+    if (!ctx?.threadId) return;
+
+    const th =
+      state.threads.find((t) => t.id === ctx.threadId) ||
+      (state.currentThread?.id === ctx.threadId ? state.currentThread : null);
+    if (!th) return;
+
+    if (act === "rename") {
+      if (ctx.source === "header") {
+        startHeaderThreadTitleRename();
+      } else if (ctx.source === "hub" && ctx.rowEl) {
+        startInlineRenameOnRowElement(ctx.rowEl.querySelector(".hub-card-title"), th);
+      } else if (ctx.rowEl) {
+        startInlineRenameOnRowElement(ctx.rowEl.querySelector(".thread-item-title"), th);
+      }
+    } else if (act === "pin") {
+      await togglePinThreadById(th.id);
+    } else if (act === "delete") {
+      promptDeleteThreadById(th.id);
+    }
+  });
+});
+
+document.addEventListener("click", (e) => {
+  const t = /** @type {HTMLElement | null} */ (e.target);
+  if (
+    t &&
+    !threadActionPopover?.contains(t) &&
+    !t.closest(".thread-more-btn") &&
+    !t.closest(".hub-card-more-btn") &&
+    !t.closest("#btnHeaderThreadMore")
+  ) {
+    closeThreadActionPopover();
+  }
+});
+
+function renderThreadHistoryList() {
+  const container = document.getElementById("threadListContainer");
+  if (!container) return;
+  syncThreadCountBadges();
+
+  const activeRowInput = container.querySelector(".thread-inline-rename-input");
+  if (activeRowInput && document.activeElement === activeRowInput) {
+    activeRowInput.addEventListener("blur", () => renderThreadHistoryList(), { once: true });
+    return;
+  }
+
+  container.innerHTML = "";
+
+  const filtered = filterThreadsByQuery(state.threads, state.sidebarSearchQuery, "all");
+
+  if (state.threads.length === 0) {
+    container.innerHTML = `<div class="sidebar-empty-threads">첫 질문을 보내면 스레드가<br/>여기에 자동 저장됩니다</div>`;
+    return;
+  }
+
+  if (filtered.length === 0) {
+    container.innerHTML = `<div class="sidebar-empty-threads">일치하는 스레드가 없습니다</div>`;
+    return;
+  }
+
+  const groups = groupThreadsByDateAndPin(filtered);
+  const pinSvg = `<span class="thread-pin-icon" title="고정됨"><svg viewBox="0 0 16 16" width="11.5" height="11.5" fill="currentColor"><path d="m9.8 2.2 4 4-1.4.5-2.2 2.2.4 2.3-1.1 1.1-2.4-2.4-3.4 3.4-.8-.8 3.4-3.4-2.4-2.4 1.1-1.1 2.3.4 2.2-2.2.5-1.4Z"/></svg></span>`;
+  const dotsSvg = `<svg viewBox="0 0 16 16" width="13.5" height="13.5" fill="currentColor"><circle cx="3.5" cy="8" r="1.15"/><circle cx="8" cy="8" r="1.15"/><circle cx="12.5" cy="8" r="1.15"/></svg>`;
+
+  for (const grp of groups) {
+    const hdr = document.createElement("div");
+    hdr.className = "sidebar-group-header";
+    hdr.textContent = grp.label;
+    container.appendChild(hdr);
+
+    for (const th of grp.items) {
+      const streaming = isThreadStreaming(th.id);
+      const row = document.createElement("div");
+      row.className = `thread-item ${
+        state.activeView === "thread" && state.currentThread?.id === th.id ? "active" : ""
+      } ${streaming ? "is-streaming" : ""}`;
+      row.dataset.sidebarThreadId = th.id;
+      const displayTitle = th.title || "새 스레드";
+      const tooltipParts = [displayTitle];
+      if (streaming) tooltipParts.push("상태: AI 답변 생성 중");
+      if (th.primary_paper_title) tooltipParts.push(`논문: ${th.primary_paper_title}`);
+      row.title = tooltipParts.join("\n");
+
+      row.innerHTML = `
+        ${th.pinned ? pinSvg : ""}
+        ${streaming ? `<span class="thread-stream-dot" title="AI 답변 생성 중"></span>` : ""}
+        <span class="thread-item-title">${escapeHtml(displayTitle)}</span>
+        <button type="button" class="thread-more-btn" title="스레드 옵션">${dotsSvg}</button>
+      `;
+
+      row.addEventListener("click", async (e) => {
+        if (e.target.closest(".thread-more-btn") || e.target.closest("input")) return;
+        await loadThread(th.id);
+      });
+
+      const titleSpan = row.querySelector(".thread-item-title");
+      titleSpan?.addEventListener("dblclick", (e) => {
+        e.stopPropagation();
+        startInlineRenameOnRowElement(titleSpan, th);
+      });
+
+      const moreBtn = row.querySelector(".thread-more-btn");
+      moreBtn?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openThreadActionPopover({
+          thread: th,
+          anchorEl: /** @type {HTMLElement} */ (moreBtn),
+          source: "sidebar",
+          rowEl: row,
+        });
+      });
+
+      container.appendChild(row);
+    }
+  }
+}
+
+// Sidebar & Hub Search / Filter Event Bindings
+sidebarThreadSearchInput?.addEventListener("input", () => {
+  state.sidebarSearchQuery = sidebarThreadSearchInput.value;
+  btnClearSidebarSearch?.classList.toggle("hidden", !state.sidebarSearchQuery);
+  renderThreadHistoryList();
+});
+
+btnClearSidebarSearch?.addEventListener("click", () => {
+  if (!sidebarThreadSearchInput) return;
+  sidebarThreadSearchInput.value = "";
+  state.sidebarSearchQuery = "";
+  btnClearSidebarSearch.classList.add("hidden");
+  renderThreadHistoryList();
+  sidebarThreadSearchInput.focus();
+});
+
+hubThreadSearchInput?.addEventListener("input", () => {
+  state.hubSearchQuery = hubThreadSearchInput.value;
+  btnClearHubSearch?.classList.toggle("hidden", !state.hubSearchQuery);
+  renderThreadsHub();
+});
+
+btnClearHubSearch?.addEventListener("click", () => {
+  if (!hubThreadSearchInput) return;
+  hubThreadSearchInput.value = "";
+  state.hubSearchQuery = "";
+  btnClearHubSearch.classList.add("hidden");
+  renderThreadsHub();
+  hubThreadSearchInput.focus();
+});
+
+document.querySelectorAll("[data-hub-filter]").forEach((pill) => {
+  pill.addEventListener("click", () => {
+    state.hubFilter = pill.getAttribute("data-hub-filter") || "all";
+    document.querySelectorAll("[data-hub-filter]").forEach((p) => {
+      p.classList.toggle("active", p === pill);
+    });
+    renderThreadsHub();
+  });
+});
+
+// ---------- UI Event Bindings ----------
+document.getElementById("btnNewThread")?.addEventListener("click", async () => {
+  await enterHomeDraftView();
+});
+
+document.getElementById("btnHubNewThread")?.addEventListener("click", async () => {
+  await enterHomeDraftView();
+});
+
+document.getElementById("btnHomeOpenPdf")?.addEventListener("click", () => {
+  triggerNativeOrWebPdfOpen();
+});
+
+document.getElementById("btnHomeImportArxiv")?.addEventListener("click", () => {
+  openLibraryModal(true);
+});
+
+document.getElementById("btnHomeOpenLibrary")?.addEventListener("click", () => {
+  openLibraryModal(false);
+});
+
+threadTitleWrap?.addEventListener("click", (e) => {
+  if (e.target.closest("input") || e.target.closest("#btnEditThreadTitle")) return;
+  startHeaderThreadTitleRename();
+});
+
+document.getElementById("btnEditThreadTitle")?.addEventListener("mousedown", (e) => {
+  // Prevent mousedown from blurring an already-mounted rename input before click runs
+  if (threadTitleWrap?.querySelector("input")) {
+    e.preventDefault();
+  }
+});
+
+document.getElementById("btnEditThreadTitle")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  const mountedInput = /** @type {HTMLInputElement | null} */ (
+    threadTitleWrap?.querySelector("input")
+  );
+  if (mountedInput) {
+    mountedInput.blur();
+    return;
+  }
+  startHeaderThreadTitleRename();
+});
+
+window.addEventListener("resize", () => closeThreadActionPopover());
+document.getElementById("threadListContainer")?.addEventListener("scroll", () => {
+  closeThreadActionPopover();
+});
+chatScrollArea?.addEventListener("scroll", () => {
+  if (threadActionPopover && !threadActionPopover.classList.contains("hidden")) {
+    closeThreadActionPopover();
+  }
+});
+
+btnHeaderPinBadge?.addEventListener("click", () => {
+  if (state.currentThread?.id) {
+    togglePinThreadById(state.currentThread.id);
+  }
+});
+
+document.getElementById("btnHeaderThreadMore")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  if (!state.currentThread) return;
+  openThreadActionPopover({
+    thread: state.currentThread,
+    anchorEl: /** @type {HTMLElement} */ (e.currentTarget),
+    source: "header",
+  });
 });
 
 btnToggleArtifactsCompact?.addEventListener("click", () => {
@@ -1576,9 +2968,11 @@ btnToggleArtifactsCompact?.addEventListener("click", () => {
 });
 
 document.getElementById("btnQuickNewNote")?.addEventListener("click", () => {
+  const activePid = pdfReader.activePaperId || state.currentThread?.active_paper_id || null;
   saveAnswerAsDocument(
     "### 독해 연구 노트\n논문을 읽으며 정리한 핵심 논점과 아이디어를 기록해 보세요.",
-    state.libraryPapers.find((p) => p.id === pdfReader.activePaperId)
+    state.libraryPapers.find((p) => p.id === activePid) ||
+      (state.currentThread?.papers || []).find((p) => p.id === activePid)
   );
 });
 
@@ -1588,24 +2982,7 @@ async function triggerNativeOrWebPdfOpen() {
       state.currentThread?.id || null
     );
     if (papers && papers.length > 0) {
-      for (const p of papers) {
-        if (!state.libraryPapers.some((x) => x.id === p.id)) {
-          state.libraryPapers.unshift(p);
-        }
-      }
-      const last = papers[papers.length - 1];
-      if (state.currentThread) {
-        const thResp = await fetch(`/api/threads/${state.currentThread.id}`);
-        if (thResp.ok) {
-          state.currentThread = await thResp.json();
-          threadTitleEl.textContent = state.currentThread.title;
-          renderSideCards(state.currentThread);
-          renderThreadHistoryList();
-        }
-      }
-      btnOpenLibrary?.classList.add("has-active-paper");
-      chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
-      showToast(`'${last.title.slice(0, 32)}' 논문이 채팅에 첨부되었습니다.`);
+      await handleIngestedPapersInActiveContext(papers);
     }
     return;
   }
@@ -1668,6 +3045,8 @@ function updateSkillKeyboardHighlight() {
 
 document.getElementById("btnSkillsMenu")?.addEventListener("click", (e) => {
   e.stopPropagation();
+  closeThreadActionPopover();
+  railMorePopover?.classList.add("hidden");
   const willOpen = skillsDropdown?.classList.contains("hidden");
   skillsDropdown?.classList.toggle("hidden");
   if (willOpen) filterSkillItems("");
@@ -1719,7 +3098,9 @@ chatInput?.addEventListener("input", () => {
 
 btnSendChat?.addEventListener("click", () => sendChatMessage());
 btnStopStream?.addEventListener("click", () => {
-  state.chatAbortController?.abort();
+  if (state.currentThread?.id) {
+    stopThreadStream(state.currentThread.id);
+  }
 });
 
 chatInput?.addEventListener("keydown", (e) => {
@@ -1844,24 +3225,7 @@ window.addEventListener("drop", async (e) => {
         state.currentThread?.id || null
       );
       if (papers && papers.length > 0) {
-        for (const p of papers) {
-          if (!state.libraryPapers.some((x) => x.id === p.id)) {
-            state.libraryPapers.unshift(p);
-          }
-        }
-        const last = papers[papers.length - 1];
-        if (state.currentThread) {
-          const thResp = await fetch(`/api/threads/${state.currentThread.id}`);
-          if (thResp.ok) {
-            state.currentThread = await thResp.json();
-            threadTitleEl.textContent = state.currentThread.title;
-            renderSideCards(state.currentThread);
-            renderThreadHistoryList();
-          }
-        }
-        btnOpenLibrary?.classList.add("has-active-paper");
-        chatInput?.setAttribute("placeholder", "논문에 대해 질문하거나 작성할 주제를 설명해 주세요");
-        showToast(`'${last.title.slice(0, 32)}' 논문이 채팅에 첨부되었습니다.`);
+        await handleIngestedPapersInActiveContext(papers);
         return;
       }
     }
@@ -1888,6 +3252,7 @@ const geminiKeySavedHint = document.getElementById("geminiKeySavedHint");
 const prefCitationStyle = document.getElementById("prefCitationStyle");
 const prefResponseLang = document.getElementById("prefResponseLang");
 const prefReadingDepth = document.getElementById("prefReadingDepth");
+const prefStartupView = document.getElementById("prefStartupView");
 const prefUserInitial = document.getElementById("prefUserInitial");
 const prefFastInline = document.getElementById("prefFastInline");
 const prefAutoThinkRouting = document.getElementById("prefAutoThinkRouting");
@@ -2039,6 +3404,7 @@ async function openSettingsModal(initialSection = "ai") {
     if (prefCitationStyle) prefCitationStyle.value = sv.citation_style || "APA";
     if (prefResponseLang) prefResponseLang.value = sv.response_lang || "ko_en";
     if (prefReadingDepth) prefReadingDepth.value = sv.reading_depth || "liner_standard";
+    if (prefStartupView) prefStartupView.value = sv.startup_view || "home";
     if (prefUserInitial) prefUserInitial.value = sv.user_initial || "배";
     if (prefFastInline) prefFastInline.checked = sv.fast_inline !== false;
     if (prefAutoThinkRouting) prefAutoThinkRouting.checked = sv.auto_think_routing !== false;
@@ -2197,6 +3563,7 @@ document.getElementById("btnSaveSettings")?.addEventListener("click", async () =
     citation_style: prefCitationStyle?.value || "APA",
     response_lang: prefResponseLang?.value || "ko_en",
     reading_depth: prefReadingDepth?.value || "liner_standard",
+    startup_view: prefStartupView?.value || "home",
     user_initial: (prefUserInitial?.value || "배").trim() || "배",
     fast_inline: prefFastInline ? prefFastInline.checked : true,
     auto_think_routing: prefAutoThinkRouting ? prefAutoThinkRouting.checked : true,
@@ -2232,7 +3599,11 @@ document.getElementById("btnSaveSettings")?.addEventListener("click", async () =
 document.querySelectorAll(".modal-backdrop").forEach((backdrop) => {
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) {
-      backdrop.classList.add("hidden");
+      if (backdrop === deleteThreadModal) {
+        closeDeleteThreadModal();
+      } else {
+        backdrop.classList.add("hidden");
+      }
     }
   });
 });
@@ -2265,10 +3636,41 @@ document.addEventListener("keydown", (e) => {
     return;
   }
 
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "n") {
+    e.preventDefault();
+    enterHomeDraftView();
+    return;
+  }
+
+  if (
+    e.key === "Enter" &&
+    deleteThreadModal &&
+    !deleteThreadModal.classList.contains("hidden")
+  ) {
+    const activeEl = document.activeElement;
+    if (
+      activeEl === document.getElementById("btnCancelDeleteThread") ||
+      activeEl === document.getElementById("btnCloseDeleteThreadModal")
+    ) {
+      return;
+    }
+    e.preventDefault();
+    confirmPendingThreadDelete();
+    return;
+  }
+
   if (e.key === "Escape") {
     const openModal = document.querySelector(".modal-backdrop:not(.hidden)");
     if (openModal) {
-      openModal.classList.add("hidden");
+      if (openModal === deleteThreadModal) {
+        closeDeleteThreadModal();
+      } else {
+        openModal.classList.add("hidden");
+      }
+      return;
+    }
+    if (threadActionPopover && !threadActionPopover.classList.contains("hidden")) {
+      closeThreadActionPopover();
       return;
     }
     if (!railMorePopover?.classList.contains("hidden")) {
@@ -2341,6 +3743,36 @@ if (window.scholinarDesktop) {
       }
       renderSideCards(state.currentThread);
     }
+  });
+
+  window.scholinarDesktop.onThreadUpdated?.(async (payload) => {
+    if (!payload?.thread_id) return;
+    const { thread_id, title, title_source, title_locked, pinned, stream_finished } = payload;
+    if (stream_finished) {
+      state.serverStreamingThreadIds.delete(thread_id);
+      syncComposerStreamButtons();
+      // If viewing a window-reloaded thread whose backend job just completed, reload its finalized messages
+      if (
+        state.activeView === "thread" &&
+        state.currentThread?.id === thread_id &&
+        !state.activeStreams.has(thread_id)
+      ) {
+        await loadThread(thread_id);
+      }
+    }
+    if (state.currentThread?.id === thread_id) {
+      if (title && (!state.currentThread.title_locked || title_source === "user" || title_locked)) {
+        state.currentThread.title = title;
+      }
+      if (title_source) state.currentThread.title_source = title_source;
+      if (typeof title_locked === "boolean") state.currentThread.title_locked = title_locked;
+      if (typeof pinned === "boolean") state.currentThread.pinned = pinned;
+      syncHeaderThreadDisplay(state.currentThread);
+    }
+    await refreshThreadsListFromServer();
+    renderThreadHistoryList();
+    if (state.activeView === "threads_hub") renderThreadsHub();
+    if (state.activeView === "home") renderHomeViewExtras();
   });
 }
 

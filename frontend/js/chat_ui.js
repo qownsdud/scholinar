@@ -294,6 +294,9 @@ const SVG_CHEVRON_RIGHT = `<svg viewBox="0 0 16 16" width="12" height="12" fill=
 export function createUserMessageElement(msg, { onOpenPaper }) {
   const wrap = document.createElement("div");
   wrap.className = "msg-user-wrap msg-enter";
+  if (msg?.id) {
+    wrap.dataset.msgId = String(msg.id);
+  }
 
   const meta = msg.meta || {};
   if (meta.quoted_selection) {
@@ -336,6 +339,7 @@ export function createUserMessageElement(msg, { onOpenPaper }) {
 
 export function createAssistantMessageShell({
   initialPaper = null,
+  startedAtMs = null,
   onOpenPaper,
   onSaveDoc,
   onCreateMindmap,
@@ -370,7 +374,10 @@ export function createAssistantMessageShell({
   });
 
   // Live reasoning timer while waiting for first token
-  const thinkStartMs = performance.now();
+  const thinkStartMs =
+    startedAtMs && Number.isFinite(startedAtMs)
+      ? performance.now() - Math.max(0, Date.now() - startedAtMs)
+      : performance.now();
   let reasoningDoneFlag = false;
   let reasoningMeta = { model: "", think_level: "" };
   const formatThinkTier = (lv) => {
@@ -491,6 +498,20 @@ export function createAssistantMessageShell({
     }
   }
 
+  function markStopped(elapsedSec) {
+    reasoningDoneFlag = true;
+    clearInterval(thinkTimer);
+    reasoningBadge.classList.remove("is-thinking");
+    const hasThought = Boolean(currentThinking.trim());
+    reasoningBadge.innerHTML = hasThought
+      ? `<span class="reasoning-text">생성 중지됨</span>${SVG_CHEVRON_RIGHT}`
+      : `<span class="reasoning-text">생성 중지됨</span>`;
+    reasoningBadge.title = elapsedSec ? `생성 중지됨 (${elapsedSec}초)` : "생성 중지됨";
+    if (!currentMarkdown.trim()) {
+      proseEl.innerHTML = `<p style="color:var(--text-muted);font-size:13.2px;">답변 생성이 중지되었습니다.</p>`;
+    }
+  }
+
   function flushStreamingRender() {
     rafScheduled = false;
     proseEl.innerHTML = renderAcademicMarkdown(currentMarkdown, { isStreaming: true });
@@ -533,7 +554,11 @@ export function createAssistantMessageShell({
         think_level: meta.effective_think || reasoningMeta.think_level,
       });
     }
-    markReasoningDone(meta.elapsed);
+    if (meta.stopped) {
+      markStopped(meta.elapsed);
+    } else {
+      markReasoningDone(meta.elapsed);
+    }
 
     actionsWrap.classList.remove("hidden");
     actionsWrap.querySelector('[data-act="save-doc"]').onclick = () => {
@@ -618,6 +643,7 @@ export function createAssistantMessageShell({
     setReasoningMeta,
     appendThinking,
     markReasoningDone,
+    markStopped,
     appendDelta,
     setMarkdown,
     finalize,

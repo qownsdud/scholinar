@@ -19,8 +19,10 @@ import {
 import { extractPdfStructureNode } from "./pdf_extractor.mjs";
 import {
   buildChatQaPrompt,
+  buildGeneralResearchQaPrompt,
   buildHeuristicPaperBrief,
   buildInlineSelectionPrompt,
+  buildInstantThreadTitle,
   buildMindmapPrompt,
   buildPaperBriefPrompt,
   buildParagraphReadingPrompt,
@@ -28,6 +30,10 @@ import {
   buildSkillPrompt,
   buildStudyKickoffPrompt,
   buildTermExplanationPrompt,
+  buildThreadTitlePrompt,
+  formatCleanPaperThreadTitle,
+  isDefaultThreadTitle,
+  sanitizeGeneratedThreadTitle,
 } from "./prompts.mjs";
 import { ScholinarStore } from "./store.mjs";
 
@@ -66,6 +72,27 @@ let pendingCliPdfPaths = [];
 let activeTtsProc = null;
 /** @type {Map<string, Promise<void>>} */
 const activeBriefJobs = new Map();
+/** @type {Map<string, Promise<void>>} */
+const activeTitleJobs = new Map();
+/**
+ * Per-thread background chat generation jobs decoupled from UI view switching.
+ * @type {Map<string, {
+ *   id: string,
+ *   threadId: string,
+ *   abortController: AbortController,
+ *   deleted: boolean,
+ *   userMessageId: string | null,
+ *   content: string,
+ *   thinking: string,
+ *   reasoningDone: boolean,
+ *   elapsed: number,
+ *   model: string,
+ *   thinkLevel: string,
+ *   readPaper: any,
+ *   startedAt: number,
+ * }>}
+ */
+const activeChatJobs = new Map();
 
 /**
  * @returns {ScholinarStore}
@@ -298,6 +325,63 @@ function schedulePaperBriefIndexing(paperId, { force = false } = {}) {
   activeBriefJobs.set(paperId, job);
 }
 
+/**
+ * Background non-blocking AI Thread Title refinement after turn 1 completes.
+ * Never overwrites user-renamed (`title_locked`) threads.
+ */
+function scheduleThreadTitleGeneration(
+  threadId,
+  { userMsg = "", assistantBody = "", paper = null, skill = "qa", provider, modelFamily } = {}
+) {
+  if (!threadId || !store || activeTitleJobs.has(threadId)) return;
+  const db = getStore();
+  const initialTh = db.getThread(threadId);
+  if (!initialTh || initialTh.title_locked) return;
+
+  const job = (async () => {
+    try {
+      const prompt = buildThreadTitlePrompt({
+        userMsg,
+        assistantBody,
+        paperTitle: paper?.title || paper?.filename || "",
+        skill,
+      });
+      const raw = await collectAiModel(prompt, {
+        settings: db.getSettings(),
+        provider,
+        modelFamily,
+        thinkLevel: "low",
+      });
+      const cleanTitle = sanitizeGeneratedThreadTitle(raw);
+      if (!cleanTitle || isDefaultThreadTitle(cleanTitle)) return;
+
+      const latestTh = db.getThread(threadId);
+      if (!latestTh || latestTh.title_locked) return;
+
+      const updated = db.updateThread(threadId, {
+        title: cleanTitle,
+        title_source: "ai",
+        touch: false,
+      });
+      if (updated) {
+        mainWindow?.webContents.send("desktop:thread-updated", {
+          thread_id: threadId,
+          title: updated.title,
+          title_source: updated.title_source,
+          title_locked: updated.title_locked,
+          pinned: updated.pinned,
+        });
+      }
+    } catch (err) {
+      console.warn("[Scholinar] Background thread title refinement skipped:", err?.message || err);
+    } finally {
+      activeTitleJobs.delete(threadId);
+    }
+  })();
+
+  activeTitleJobs.set(threadId, job);
+}
+
 // ---------- PDF Ingestion Helpers ----------
 
 /**
@@ -318,12 +402,14 @@ async function ingestPdfBytes(pdfBuffer, originalFilename, threadId = null) {
     if (threadId) {
       const th = db.getThread(threadId);
       if (th) {
-        const nextTitle =
-          th.title === "논문 속독" || th.title === "새 스레드"
-            ? (existing.title || "논문 속독").slice(0, 42)
-            : th.title;
+        const shouldAutoTitle = !th.title_locked && isDefaultThreadTitle(th.title);
         db.updateThread(threadId, {
-          title: nextTitle,
+          ...(shouldAutoTitle
+            ? {
+                title: formatCleanPaperThreadTitle(existing),
+                title_source: "paper",
+              }
+            : {}),
           active_paper_id: existing.id,
           add_paper_id: existing.id,
         });
@@ -377,12 +463,14 @@ async function ingestPdfBytes(pdfBuffer, originalFilename, threadId = null) {
   if (threadId) {
     const th = db.getThread(threadId);
     if (th) {
-      const nextTitle =
-        th.title === "논문 속독" || th.title === "새 스레드"
-          ? (paper.title || "논문 속독").slice(0, 42)
-          : th.title;
+      const shouldAutoTitle = !th.title_locked && isDefaultThreadTitle(th.title);
       db.updateThread(threadId, {
-        title: nextTitle,
+        ...(shouldAutoTitle
+          ? {
+              title: formatCleanPaperThreadTitle(paper),
+              title_source: "paper",
+            }
+          : {}),
         active_paper_id: paper.id,
         add_paper_id: paper.id,
       });
@@ -732,10 +820,23 @@ async function handleApiRequest(request, url) {
 
     // GET / POST /api/threads
     if (pathname === "/api/threads") {
-      if (method === "GET") return jsonResponse(db.listThreads());
+      if (method === "GET") {
+        const list = db.listThreads().map((th) => ({
+          ...th,
+          is_streaming: activeChatJobs.has(th.id),
+        }));
+        return jsonResponse(list);
+      }
       if (method === "POST") {
-        const body = await request.json();
-        return jsonResponse(db.createThread(body.title || "논문 속독", body.active_paper_id || null));
+        const body = await request.json().catch(() => ({}));
+        return jsonResponse(
+          db.createThread(body.title || "새 스레드", body.active_paper_id || null, {
+            paper_ids: Array.isArray(body.paper_ids) ? body.paper_ids : [],
+            title_locked: Boolean(body.title_locked),
+            title_source: body.title_source || "default",
+            pinned: Boolean(body.pinned),
+          })
+        );
       }
     }
 
@@ -806,6 +907,18 @@ async function handleApiRequest(request, url) {
       return jsonResponse({ ok: true });
     }
 
+    // POST /api/threads/:id/chat/stop
+    const mChatStop = pathname.match(/^\/api\/threads\/([^/]+)\/chat\/stop$/);
+    if (method === "POST" && mChatStop) {
+      const threadId = mChatStop[1];
+      const runningJob = activeChatJobs.get(threadId);
+      if (runningJob) {
+        runningJob.abortController.abort();
+        return jsonResponse({ ok: true, stopped: true });
+      }
+      return jsonResponse({ ok: true, stopped: false });
+    }
+
     // POST /api/threads/:id/chat/stream (SSE)
     const mChatStream = pathname.match(/^\/api\/threads\/([^/]+)\/chat\/stream$/);
     if (method === "POST" && mChatStream) {
@@ -813,97 +926,211 @@ async function handleApiRequest(request, url) {
       const req = await request.json();
       const th = db.getThread(threadId);
       if (!th) return jsonResponse({ detail: "스레드를 찾을 수 없습니다." }, 404);
-
-      let paperId = req.paper_id || th.active_paper_id;
-      let paper = paperId ? db.getPaper(paperId, true) : null;
-
-      if (paperId && paperId !== th.active_paper_id) {
-        db.updateThread(threadId, { active_paper_id: paperId, add_paper_id: paperId });
-      }
-
-      /** @type {Record<string, any>} */
-      const userMeta = {};
-      if (paper) {
-        userMeta.attached_paper = {
-          id: paper.id,
-          title: paper.title,
-          filename: paper.filename,
-        };
-      }
-      if (req.quoted_selection) {
-        userMeta.quoted_selection = req.quoted_selection;
-        userMeta.quoted_page = req.quoted_page;
-      }
-
-      const userRecord = db.addMessage({
-        thread_id: threadId,
-        role: "user",
-        content: req.message,
-        paper_id: paperId,
-        meta: userMeta,
-      });
-
-      if (!paper) {
-        const mLink = String(req.message || "").match(
-          /(https?:\/\/\S+\.pdf|https?:\/\/arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(?:v\d+)?|\barXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?|https?:\/\/(?:dx\.)?doi\.org\/\S+|\bdoi:\s*10\.\d{4,9}\/\S+|\b10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)/i
+      if (activeChatJobs.has(threadId)) {
+        return jsonResponse(
+          { detail: "이 스레드에서 이미 답변을 생성하고 있습니다." },
+          409
         );
-        if (mLink) {
-          try {
-            const imported = await importPaperFromUrlOrArxiv(mLink[1], threadId);
-            paperId = imported.id;
-            paper = db.getPaper(paperId, true);
-          } catch {}
+      }
+
+      const job = {
+        id: crypto.randomUUID(),
+        threadId,
+        abortController: new AbortController(),
+        deleted: false,
+        userMessageId: null,
+        content: "",
+        thinking: "",
+        reasoningDone: false,
+        elapsed: 0,
+        model: "",
+        thinkLevel: "",
+        readPaper: null,
+        startedAt: Date.now(),
+      };
+      activeChatJobs.set(threadId, job);
+
+      let priorUserMsgCount = 0;
+      let paperId = null;
+      let paper = null;
+      let userRecord = null;
+      let curPidx = -1;
+      let intent = "qa";
+      let jumpIdx = null;
+      let instantUpdatedTitle = null;
+
+      try {
+        priorUserMsgCount = (th.messages || []).filter((m) => m.role === "user").length;
+        paperId = req.paper_id || th.active_paper_id;
+        paper = paperId ? db.getPaper(paperId, true) : null;
+
+        if (paperId && paperId !== th.active_paper_id) {
+          db.updateThread(threadId, { active_paper_id: paperId, add_paper_id: paperId });
         }
+
+        if (!paper) {
+          const mLink = String(req.message || "").match(
+            /(https?:\/\/\S+\.pdf|https?:\/\/arxiv\.org\/(?:abs|pdf)\/\d{4}\.\d{4,5}(?:v\d+)?|\barXiv:\s*\d{4}\.\d{4,5}(?:v\d+)?|https?:\/\/(?:dx\.)?doi\.org\/\S+|\bdoi:\s*10\.\d{4,9}\/\S+|\b10\.\d{4,9}\/[-._;()/:A-Za-z0-9]+)/i
+          );
+          if (mLink) {
+            try {
+              const imported = await importPaperFromUrlOrArxiv(mLink[1], threadId);
+              paperId = imported.id;
+              paper = db.getPaper(paperId, true);
+            } catch {}
+          }
+        }
+
+        if (job.deleted || !db.getThread(threadId)) {
+          activeChatJobs.delete(threadId);
+          return jsonResponse({ detail: "스레드가 삭제되었습니다." }, 404);
+        }
+
+        /** @type {Record<string, any>} */
+        const userMeta = {};
+        if (paper) {
+          userMeta.attached_paper = {
+            id: paper.id,
+            title: paper.title,
+            filename: paper.filename,
+          };
+        }
+        if (req.quoted_selection) {
+          userMeta.quoted_selection = req.quoted_selection;
+          userMeta.quoted_page = req.quoted_page;
+        }
+
+        userRecord = db.addMessage({
+          thread_id: threadId,
+          role: "user",
+          content: req.message,
+          paper_id: paperId,
+          meta: userMeta,
+        });
+        job.userMessageId = userRecord.id;
+
+        curPidx = Number(th.current_paragraph_idx ?? -1);
+        const detected = detectReadingIntent(req.message, req.skill, curPidx);
+        intent = detected.skill;
+        jumpIdx = detected.jumpIdx;
+
+        // Stage 1: Instant heuristic title update on first turn (unless user locked title)
+        const freshBeforeStream = db.getThread(threadId);
+        if (
+          freshBeforeStream &&
+          !freshBeforeStream.title_locked &&
+          (isDefaultThreadTitle(freshBeforeStream.title) ||
+            (priorUserMsgCount === 0 && freshBeforeStream.title_source === "paper"))
+        ) {
+          const candidateTitle = buildInstantThreadTitle({
+            message: req.message,
+            skill: intent,
+            paper,
+          });
+          if (candidateTitle && !isDefaultThreadTitle(candidateTitle)) {
+            const patched = db.updateThread(threadId, {
+              title: candidateTitle,
+              title_source: "heuristic",
+              touch: false,
+            });
+            instantUpdatedTitle = patched?.title || candidateTitle;
+          }
+        }
+      } catch (prepErr) {
+        if (activeChatJobs.get(threadId) === job) {
+          activeChatJobs.delete(threadId);
+        }
+        throw prepErr;
       }
 
       const stream = new ReadableStream({
         async start(controller) {
-          try {
-            controller.enqueue(sseEncode({ type: "user_saved", message: userRecord }));
+          let clientClosed = false;
+          const safeEnqueue = (payload) => {
+            if (clientClosed) return;
+            try {
+              controller.enqueue(sseEncode(payload));
+            } catch {
+              clientClosed = true;
+            }
+          };
+          const safeClose = () => {
+            if (clientClosed) return;
+            clientClosed = true;
+            try {
+              controller.close();
+            } catch {}
+          };
 
-            if (!paper) {
+          try {
+            safeEnqueue({ type: "user_saved", message: userRecord });
+            if (instantUpdatedTitle) {
+              safeEnqueue({
+                type: "thread_updated",
+                thread: {
+                  id: threadId,
+                  title: instantUpdatedTitle,
+                  title_source: "heuristic",
+                },
+              });
+            }
+
+            const paperRequiredSkills = new Set([
+              "paragraph_start",
+              "paragraph_next",
+              "paragraph_prev",
+              "paragraph_jump",
+              "citation_verify",
+              "add_citation",
+              "peer_review",
+              "study_kickoff",
+              "quick_summary",
+            ]);
+
+            if (!paper && paperRequiredSkills.has(intent)) {
               const guideText =
-                "빠르게 읽고 싶은 논문의 **PDF를 열거나(`Ctrl+O`)** 화면에 드래그 앤 드롭, 또는 arXiv 번호(예: `arXiv:2609.30404`)·DOI·PDF 링크를 보내주세요. 연구 질문, 핵심 아이디어, 작동 방식, 실험 결과와 한계를 깨짐 없이 정리하고 한 문단씩 함께 읽어 드릴게요.";
+                "해당 독해 스킬을 실행하려면 먼저 분석할 **논문 PDF를 첨부(`Ctrl+O`)**하거나 **도서관 연결**에서 논문을 선택해 주세요. arXiv 번호(예: `arXiv:2609.30404`)·DOI·PDF 링크를 입력창에 바로 보내도 자동으로 원문을 불러와 분석합니다.";
               const fups = [
-                "도서관에 준비된 [[POIL]] 샘플 논문을 바로 열어볼래",
-                "논문 PDF에서 특정 문단을 드래그해 [[실시간 설명]]과 [[번역]]을 보는 법 알려줘",
+                "모방 학습에서 [[동적 시스템(Dynamical Systems)]] 기반 정책의 수렴 안정성 원리를 설명해줘",
+                "트랜스포머 어텐션의 [[선형 복잡도 치환]] 기법들의 트레이드오프를 비교해줘",
               ];
               const saved = db.addMessage({
                 thread_id: threadId,
                 role: "assistant",
                 content: guideText,
                 followups: fups,
-                meta: { elapsed: 0.1 },
+                meta: { elapsed: 0.1, intent },
               });
-              controller.enqueue(sseEncode({ type: "reasoning_done", elapsed: 0.1 }));
-              controller.enqueue(sseEncode({ type: "delta", text: guideText }));
-              controller.enqueue(sseEncode({ type: "done", message: saved }));
-              controller.close();
+              safeEnqueue({ type: "reasoning_done", elapsed: 0.1 });
+              safeEnqueue({ type: "delta", text: guideText });
+              safeEnqueue({ type: "done", message: saved });
+              safeClose();
               return;
             }
 
-            const paragraphs = paper.paragraphs || [];
-            const curPidx = Number(th.current_paragraph_idx ?? -1);
-            const { skill: intent, jumpIdx } = detectReadingIntent(
-              req.message,
-              req.skill,
-              curPidx
-            );
+            const paragraphs = paper?.paragraphs || [];
 
             /** @type {Record<string, any>} */
             const assistantMeta = {
               intent,
-              read_paper: {
-                id: paper.id,
-                title: paper.title,
-                filename: paper.filename,
-              },
+              ...(paper
+                ? {
+                    read_paper: {
+                      id: paper.id,
+                      title: paper.title,
+                      filename: paper.filename,
+                    },
+                  }
+                : {}),
             };
 
-            controller.enqueue(sseEncode({ type: "paper_read", paper: assistantMeta.read_paper }));
+            if (assistantMeta.read_paper) {
+              job.readPaper = assistantMeta.read_paper;
+              safeEnqueue({ type: "paper_read", paper: assistantMeta.read_paper });
+            }
 
             const curSettings = db.getSettings();
-            if (paper.paper_brief_status === "idle") {
+            if (paper && paper.paper_brief_status === "idle") {
               schedulePaperBriefIndexing(paper.id);
             }
             const effectiveThink = resolveEffectiveThinkLevel(
@@ -919,9 +1146,17 @@ async function handleApiRequest(request, url) {
               (curSettings.provider === "gemini_api"
                 ? curSettings.api_model
                 : curSettings.model_family);
+            job.model = assistantMeta.effective_model;
+            job.thinkLevel = effectiveThink;
 
             let prompt = "";
-            if (
+            if (!paper) {
+              prompt = buildGeneralResearchQaPrompt(
+                th.messages || [],
+                req.message,
+                curSettings
+              );
+            } else if (
               ["paragraph_start", "paragraph_next", "paragraph_prev", "paragraph_jump"].includes(
                 intent
               ) &&
@@ -956,14 +1191,12 @@ async function handleApiRequest(request, url) {
                 }
               }
 
-              controller.enqueue(
-                sseEncode({
-                  type: "focus_paragraph",
-                  paper_id: paper.id,
-                  paragraph: targetPara,
-                  total: paragraphs.length,
-                })
-              );
+              safeEnqueue({
+                type: "focus_paragraph",
+                paper_id: paper.id,
+                paragraph: targetPara,
+                total: paragraphs.length,
+              });
               prompt = buildParagraphReadingPrompt(
                 paper,
                 targetPara,
@@ -999,16 +1232,60 @@ async function handleApiRequest(request, url) {
               provider: req.provider,
               modelFamily: req.model_family || req.model,
               thinkLevel: effectiveThink,
-              signal: request.signal,
+              signal: job.abortController.signal,
             })) {
-              if (ev.type === "thinking_delta") {
+              if (ev.type === "reasoning_start") {
+                if (ev.model) job.model = ev.model;
+                if (ev.think_level) job.thinkLevel = ev.think_level;
+                safeEnqueue(ev);
+              } else if (ev.type === "thinking_delta") {
                 thinkingAcc += ev.text;
-                controller.enqueue(sseEncode(ev));
-              } else if (["reasoning_start", "reasoning_done", "delta"].includes(ev.type)) {
-                controller.enqueue(sseEncode(ev));
+                job.thinking = thinkingAcc;
+                safeEnqueue(ev);
+              } else if (ev.type === "reasoning_done") {
+                job.reasoningDone = true;
+                job.elapsed = ev.elapsed || 0;
+                safeEnqueue(ev);
+              } else if (ev.type === "delta") {
+                job.reasoningDone = true;
+                job.content += ev.text;
+                safeEnqueue(ev);
+              } else if (ev.type === "aborted") {
+                const partial = String(ev.partial_body || job.content || "").trim();
+                let savedPartial = null;
+                if (!job.deleted && db.getThread(threadId) && partial.length > 0) {
+                  /** @type {Set<number>} */
+                  const partialCites = new Set();
+                  if (paper) {
+                    for (const m of partial.matchAll(/\[(\d{1,3})\]/g)) {
+                      const pNum = parseInt(m[1], 10);
+                      if (pNum >= 1 && pNum <= Math.max(1, paper.page_count || 999)) {
+                        partialCites.add(pNum);
+                      }
+                    }
+                  }
+                  savedPartial = db.addMessage({
+                    thread_id: threadId,
+                    role: "assistant",
+                    content: partial,
+                    thinking: thinkingAcc,
+                    paper_id: paper?.id || null,
+                    citations: [...partialCites].sort((a, b) => a - b),
+                    followups: [],
+                    meta: {
+                      ...assistantMeta,
+                      stopped: true,
+                      elapsed: ev.elapsed || 0,
+                      thinking_tokens: ev.thinking_tokens || 0,
+                    },
+                  });
+                }
+                safeEnqueue({ type: "aborted", message: savedPartial });
+                safeClose();
+                return;
               } else if (ev.type === "error") {
-                controller.enqueue(sseEncode(ev));
-                controller.close();
+                safeEnqueue(ev);
+                safeClose();
                 return;
               } else if (ev.type === "done") {
                 finalBody = ev.body;
@@ -1018,12 +1295,19 @@ async function handleApiRequest(request, url) {
               }
             }
 
+            if (job.deleted || !db.getThread(threadId)) {
+              safeClose();
+              return;
+            }
+
             /** @type {Set<number>} */
             const citeSet = new Set();
-            for (const m of finalBody.matchAll(/\[(\d{1,3})\]/g)) {
-              const pNum = parseInt(m[1], 10);
-              if (pNum >= 1 && pNum <= Math.max(1, paper.page_count || 999)) {
-                citeSet.add(pNum);
+            if (paper) {
+              for (const m of finalBody.matchAll(/\[(\d{1,3})\]/g)) {
+                const pNum = parseInt(m[1], 10);
+                if (pNum >= 1 && pNum <= Math.max(1, paper.page_count || 999)) {
+                  citeSet.add(pNum);
+                }
               }
             }
 
@@ -1032,16 +1316,37 @@ async function handleApiRequest(request, url) {
               role: "assistant",
               content: finalBody,
               thinking: thinkingAcc,
-              paper_id: paper.id,
+              paper_id: paper?.id || null,
               citations: [...citeSet].sort((a, b) => a - b),
               followups: finalFollowups,
               meta: assistantMeta,
             });
-            controller.enqueue(sseEncode({ type: "done", message: savedMsg }));
-            controller.close();
+            safeEnqueue({ type: "done", message: savedMsg });
+            safeClose();
+
+            if (priorUserMsgCount === 0 && finalBody.trim().length >= 40) {
+              scheduleThreadTitleGeneration(threadId, {
+                userMsg: req.message,
+                assistantBody: finalBody,
+                paper,
+                skill: intent,
+                provider: req.provider,
+                modelFamily: req.model_family || req.model,
+              });
+            }
           } catch (err) {
-            controller.enqueue(sseEncode({ type: "error", message: err.message }));
-            controller.close();
+            safeEnqueue({ type: "error", message: err.message });
+            safeClose();
+          } finally {
+            if (activeChatJobs.get(threadId) === job) {
+              activeChatJobs.delete(threadId);
+            }
+            if (!job.deleted) {
+              mainWindow?.webContents.send("desktop:thread-updated", {
+                thread_id: threadId,
+                stream_finished: true,
+              });
+            }
           }
         },
       });
@@ -1074,16 +1379,21 @@ async function handleApiRequest(request, url) {
       );
       const stream = new ReadableStream({
         async start(controller) {
-          for await (const ev of streamAiModel(prompt, {
-            settings: curSettings,
-            provider: req.provider,
-            modelFamily: req.model_family || req.model,
-            thinkLevel: fastThink,
-            signal: request.signal,
-          })) {
-            controller.enqueue(sseEncode(ev));
-          }
-          controller.close();
+          try {
+            for await (const ev of streamAiModel(prompt, {
+              settings: curSettings,
+              provider: req.provider,
+              modelFamily: req.model_family || req.model,
+              thinkLevel: fastThink,
+              signal: request.signal,
+            })) {
+              if (ev.type === "aborted") break;
+              controller.enqueue(sseEncode(ev));
+            }
+          } catch {}
+          try {
+            controller.close();
+          } catch {}
         },
       });
       return new Response(stream, {
@@ -1104,16 +1414,21 @@ async function handleApiRequest(request, url) {
       );
       const stream = new ReadableStream({
         async start(controller) {
-          for await (const ev of streamAiModel(prompt, {
-            settings: curSettings,
-            provider: req.provider,
-            modelFamily: req.model_family || req.model,
-            thinkLevel: fastThink,
-            signal: request.signal,
-          })) {
-            controller.enqueue(sseEncode(ev));
-          }
-          controller.close();
+          try {
+            for await (const ev of streamAiModel(prompt, {
+              settings: curSettings,
+              provider: req.provider,
+              modelFamily: req.model_family || req.model,
+              thinkLevel: fastThink,
+              signal: request.signal,
+            })) {
+              if (ev.type === "aborted") break;
+              controller.enqueue(sseEncode(ev));
+            }
+          } catch {}
+          try {
+            controller.close();
+          } catch {}
         },
       });
       return new Response(stream, {
@@ -1127,7 +1442,25 @@ async function handleApiRequest(request, url) {
       const tid = mThreadOne[1];
       if (method === "GET") {
         const th = db.getThread(tid);
-        return th ? jsonResponse(th) : jsonResponse({ detail: "Not found" }, 404);
+        if (!th) return jsonResponse({ detail: "Not found" }, 404);
+        const runningJob = activeChatJobs.get(tid);
+        return jsonResponse({
+          ...th,
+          is_streaming: Boolean(runningJob),
+          active_stream: runningJob
+            ? {
+                user_message_id: runningJob.userMessageId,
+                content: runningJob.content,
+                thinking: runningJob.thinking,
+                reasoning_done: runningJob.reasoningDone,
+                elapsed: runningJob.elapsed,
+                model: runningJob.model,
+                think_level: runningJob.thinkLevel,
+                read_paper: runningJob.readPaper,
+                started_at: runningJob.startedAt,
+              }
+            : null,
+        });
       }
       if (method === "PATCH") {
         const body = await request.json();
@@ -1135,6 +1468,12 @@ async function handleApiRequest(request, url) {
         return th ? jsonResponse(th) : jsonResponse({ detail: "Not found" }, 404);
       }
       if (method === "DELETE") {
+        const runningJob = activeChatJobs.get(tid);
+        if (runningJob) {
+          runningJob.deleted = true;
+          runningJob.abortController.abort();
+          activeChatJobs.delete(tid);
+        }
         db.deleteThread(tid);
         return jsonResponse({ ok: true });
       }
@@ -1496,6 +1835,16 @@ app.whenReady().then(async () => {
       createMainWindow();
     }
   });
+});
+
+app.on("before-quit", () => {
+  stopActiveSystemTts();
+  for (const job of activeChatJobs.values()) {
+    try {
+      job.abortController.abort();
+    } catch {}
+  }
+  activeChatJobs.clear();
 });
 
 app.on("window-all-closed", () => {

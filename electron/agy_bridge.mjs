@@ -564,12 +564,18 @@ export async function* streamAiModel(
     env: buildAgyEnv(),
   });
 
+  let aborted = Boolean(signal?.aborted);
   if (signal) {
-    signal.addEventListener("abort", () => {
-      try {
-        child.kill("SIGTERM");
-      } catch {}
-    });
+    signal.addEventListener(
+      "abort",
+      () => {
+        aborted = true;
+        try {
+          child.kill("SIGTERM");
+        } catch {}
+      },
+      { once: true }
+    );
   }
 
   let stderrBuf = "";
@@ -655,6 +661,21 @@ export async function* streamAiModel(
           accumulated = res.response;
         }
       }
+      if (aborted || signal?.aborted) {
+        break;
+      }
+    }
+
+    if (aborted || signal?.aborted) {
+      const { body } = splitBodyAndFollowups(accumulated);
+      yield {
+        type: "aborted",
+        partial_body: body,
+        elapsed: Number(((Date.now() - startedAt) / 1000).toFixed(1)),
+        thinking_tokens: thinkingTokens,
+        agy_conversation_id: agyConvId,
+      };
+      return;
     }
 
     if (!accumulated && stderrBuf.trim()) {
@@ -729,6 +750,15 @@ async function* streamGeminiRestApi(prompt, apiKey, modelId, thinkLevel, signal)
       signal,
     });
   } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") {
+      yield {
+        type: "aborted",
+        partial_body: "",
+        elapsed: Number(((Date.now() - started) / 1000).toFixed(1)),
+        thinking_tokens: 0,
+      };
+      return;
+    }
     yield { type: "error", message: `Gemini API 네트워크 오류: ${err.message}` };
     return;
   }
@@ -749,53 +779,80 @@ async function* streamGeminiRestApi(prompt, apiKey, modelId, thinkLevel, signal)
   let followupsMarkerSeen = false;
   let emittedBodyLen = 0;
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += decoder.decode(value, { stream: true });
-    const lines = buf.split(/\r?\n/);
-    buf = lines.pop() || "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (signal?.aborted) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split(/\r?\n/);
+      buf = lines.pop() || "";
 
-    for (const line of lines) {
-      if (!line.startsWith("data: ")) continue;
-      const payload = line.slice(6).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const obj = JSON.parse(payload);
-        const parts = obj?.candidates?.[0]?.content?.parts || [];
-        for (const part of parts) {
-          if (part.thought && part.text) {
-            yield { type: "thinking_delta", text: part.text };
-          } else if (part.text) {
-            if (emittedBodyLen === 0) {
-              yield {
-                type: "reasoning_done",
-                elapsed: Number(((Date.now() - started) / 1000).toFixed(1)),
-              };
-            }
-            accumulated += part.text;
-            if (!followupsMarkerSeen) {
-              const markerIdx = accumulated.indexOf("---FOLLOWUPS---");
-              if (markerIdx !== -1) {
-                followupsMarkerSeen = true;
-                const chunk = accumulated.slice(emittedBodyLen, markerIdx);
-                if (chunk) {
-                  emittedBodyLen += chunk.length;
-                  yield { type: "delta", text: chunk };
-                }
-              } else {
-                const safeEnd = Math.max(emittedBodyLen, computeSafeStreamEnd(accumulated));
-                if (safeEnd > emittedBodyLen) {
-                  const chunk = accumulated.slice(emittedBodyLen, safeEnd);
-                  emittedBodyLen = safeEnd;
-                  yield { type: "delta", text: chunk };
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        const payload = line.slice(6).trim();
+        if (!payload || payload === "[DONE]") continue;
+        try {
+          const obj = JSON.parse(payload);
+          const parts = obj?.candidates?.[0]?.content?.parts || [];
+          for (const part of parts) {
+            if (part.thought && part.text) {
+              yield { type: "thinking_delta", text: part.text };
+            } else if (part.text) {
+              if (emittedBodyLen === 0) {
+                yield {
+                  type: "reasoning_done",
+                  elapsed: Number(((Date.now() - started) / 1000).toFixed(1)),
+                };
+              }
+              accumulated += part.text;
+              if (!followupsMarkerSeen) {
+                const markerIdx = accumulated.indexOf("---FOLLOWUPS---");
+                if (markerIdx !== -1) {
+                  followupsMarkerSeen = true;
+                  const chunk = accumulated.slice(emittedBodyLen, markerIdx);
+                  if (chunk) {
+                    emittedBodyLen += chunk.length;
+                    yield { type: "delta", text: chunk };
+                  }
+                } else {
+                  const safeEnd = Math.max(emittedBodyLen, computeSafeStreamEnd(accumulated));
+                  if (safeEnd > emittedBodyLen) {
+                    const chunk = accumulated.slice(emittedBodyLen, safeEnd);
+                    emittedBodyLen = safeEnd;
+                    yield { type: "delta", text: chunk };
+                  }
                 }
               }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
     }
+  } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") {
+      const { body } = splitBodyAndFollowups(accumulated);
+      yield {
+        type: "aborted",
+        partial_body: body,
+        elapsed: Number(((Date.now() - started) / 1000).toFixed(1)),
+        thinking_tokens: 0,
+      };
+      return;
+    }
+    yield { type: "error", message: `Gemini API 스트리밍 오류: ${err.message}` };
+    return;
+  }
+
+  if (signal?.aborted) {
+    const { body } = splitBodyAndFollowups(accumulated);
+    yield {
+      type: "aborted",
+      partial_body: body,
+      elapsed: Number(((Date.now() - started) / 1000).toFixed(1)),
+      thinking_tokens: 0,
+    };
+    return;
   }
 
   if (!followupsMarkerSeen) {
